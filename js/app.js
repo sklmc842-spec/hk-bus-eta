@@ -61,6 +61,7 @@
     goToCustomQuery: '',
     goToHub: null,
     goToOptions: [],
+    goToExpandedId: null,
     goToLoading: false,
     goToToken: 0,
     // Modal state
@@ -1129,6 +1130,9 @@
       if (token !== state.goToToken) return;
       state.goToHub = result.hub;
       state.goToOptions = result.options || [];
+      if (!silent) {
+        state.goToExpandedId = state.goToOptions.length > 0 ? state.goToOptions[0].id : null;
+      }
     } catch {
       if (token !== state.goToToken) return;
       state.goToOptions = [];
@@ -1219,17 +1223,35 @@
       .join('');
 
     let resultsHtml = '';
+    const originName =
+      state.gpsMode === 'gps'
+        ? state.lang === 'zh'
+          ? '手機實時 GPS 位置'
+          : 'Live Phone GPS'
+        : state.lang === 'zh'
+        ? (DATA.ANCHORS[state.anchorId] || DATA.ANCHORS.parc).zh
+        : (DATA.ANCHORS[state.anchorId] || DATA.ANCHORS.parc).en;
+
     if (state.goToLoading) {
       resultsHtml = `
         <div class="empty-state">${escapeHtml(strings.goToLoading(destLabel))}</div>
-        <div class="eta-card"><div class="skeleton" style="height:58px;"></div></div>
-        <div class="eta-card"><div class="skeleton" style="height:58px;"></div></div>
+        <div class="eta-card"><div class="skeleton" style="height:64px;"></div></div>
+        <div class="eta-card"><div class="skeleton" style="height:64px;"></div></div>
       `;
     } else if (!state.goToOptions.length) {
       resultsHtml = `<div class="empty-state">${escapeHtml(strings.goToEmpty(destLabel))}</div>`;
     } else {
       const tipText = activeHub ? (state.lang === 'zh' ? activeHub.tipTc : activeHub.tipEn) : '';
       resultsHtml = `
+        <div class="goto-context-strip">
+          <div class="goto-route-bar">
+            <span>📍 ${escapeHtml(strings.goToFromLabel)}<strong>${escapeHtml(originName)}</strong></span>
+            <span>→</span>
+            <span>🎯 ${escapeHtml(strings.goToToLabel)}<strong>${escapeHtml(destLabel)}</strong></span>
+          </div>
+          <div class="goto-logic-note">${escapeHtml(strings.goToLogicNote)}</div>
+        </div>
+
         <div class="section-title-sm" style="padding:0 2px;">${escapeHtml(strings.goToFound(state.goToOptions.length, destLabel))}</div>
         ${tipText ? `<div class="goto-tip-box">💡 ${escapeHtml(tipText)}</div>` : ''}
         ${state.goToOptions
@@ -1239,39 +1261,121 @@
             const destName = state.lang === 'zh' ? opt.destTc : opt.destEn;
             const dropoffName = state.lang === 'zh' ? opt.dropoffTc : opt.dropoffEn;
             const badgeStyle = opt.color ? `background:${opt.color};color:#fff;` : '';
+            const isExpanded = state.goToExpandedId === opt.id;
+
+            const typeLabel =
+              opt.kind === 'combo'
+                ? strings.goToTypeCombo
+                : opt.kind === 'mtr'
+                ? strings.goToTypeMtr
+                : strings.goToTypeBus;
+            const typeClass =
+              opt.kind === 'combo' ? 'type-combo' : opt.kind === 'mtr' ? 'type-mtr' : 'type-bus';
+
             const existing = state.pins.find((p) => p.id === opt.id);
             const inHome = Boolean(existing && existing.presets.includes('from_home'));
             const inReturn = Boolean(existing && existing.presets.includes('going_home'));
 
+            const walkMapUrl =
+              opt.lat != null && opt.lng != null
+                ? `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(`${opt.lat},${opt.lng}`)}&travelmode=walking`
+                : null;
+
+            // Step-by-step itinerary details when expanded
+            let stepsHtml = '';
+            if (isExpanded) {
+              const firstEtaMin = opt.etas && opt.etas[0] ? opt.etas[0].min : 5;
+              const mtrLivePreview =
+                opt.kind === 'combo' && opt.mtrNextEtas && opt.mtrNextEtas.length
+                  ? ` · ${state.lang === 'zh' ? '佐敦站現時列車' : 'Jordan MTR now'}: ${opt.mtrNextEtas
+                      .slice(0, 2)
+                      .map((e) => (e.min <= 1 ? strings.arriving : `${e.min}${strings.minUnit}`))
+                      .join(' / ')}`
+                  : '';
+
+              stepsHtml = `
+                <div class="goto-steps-box">
+                  <div class="goto-step-row">
+                    <span class="goto-step-num">1</span>
+                    <div class="goto-step-text">${escapeHtml(strings.goToStepWalk(walkM, formatDist(opt.walkDist), stopName))}</div>
+                  </div>
+                  ${opt.kind === 'combo'
+                    ? `
+                      <div class="goto-step-row">
+                        <span class="goto-step-num">2</span>
+                        <div class="goto-step-text">${escapeHtml(strings.goToStep80m(firstEtaMin, stopName))}</div>
+                      </div>
+                      <div class="goto-step-row">
+                        <span class="goto-step-num">3</span>
+                        <div class="goto-step-text">
+                          ${escapeHtml(strings.goToStepTransferMtr(state.lang === 'zh' ? opt.mtrSummaryTc : opt.mtrSummaryEn))}
+                          ${mtrLivePreview ? `<span class="goto-mtr-live">${escapeHtml(mtrLivePreview)}</span>` : ''}
+                        </div>
+                      </div>
+                    `
+                    : `
+                      <div class="goto-step-row">
+                        <span class="goto-step-num">2</span>
+                        <div class="goto-step-text">${escapeHtml(strings.goToStepRide(opt.operator, opt.route, destName, opt.rideMin || 10, dropoffName))}</div>
+                      </div>
+                    `}
+                  ${walkMapUrl
+                    ? `
+                      <div class="goto-step-actions">
+                        <a href="${walkMapUrl}" target="_blank" rel="noopener noreferrer" class="action-btn primary goto-map-link">
+                          ${escapeHtml(strings.goToOpenMap)} ↗
+                        </a>
+                      </div>
+                    `
+                    : ''}
+                </div>
+              `;
+            }
+
             return `
-              <article class="eta-card ${idx === 0 ? 'goto-card-best' : ''}">
-                ${idx === 0 ? `<div class="goto-best-tag">${escapeHtml(strings.goToFastest)}</div>` : ''}
+              <article class="eta-card goto-card-clickable ${idx === 0 ? 'goto-card-best' : ''}" data-goto-toggle="${escapeHtml(opt.id)}">
+                <div class="goto-card-badges">
+                  <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                    ${idx === 0 ? `<span class="goto-best-tag" style="margin-bottom:0;">${escapeHtml(strings.goToFastest)}</span>` : ''}
+                    <span class="goto-type-pill ${typeClass}">${escapeHtml(typeLabel)}</span>
+                  </div>
+                  ${opt.totalEstMin ? `<span class="goto-total-pill tabular-nums">${escapeHtml(strings.goToTotalEst(opt.totalEstMin))}</span>` : ''}
+                </div>
+
                 <div class="eta-card-top">
                   <div class="eta-card-left">
                     <div class="op-badge-col">
-                      <span class="op-badge op-${escapeHtml(opt.operator)}" style="${badgeStyle}">${escapeHtml(opt.route)}</span>
-                      <span class="op-tag-text">${escapeHtml(opt.operator)}</span>
+                      <span class="op-badge op-${escapeHtml(opt.operator)}" style="${badgeStyle}${opt.kind === 'combo' ? 'font-size:11.5px;padding:6px 6px;' : ''}">${escapeHtml(opt.route)}</span>
+                      <span class="op-tag-text">${opt.kind === 'combo' ? 'COMBO' : escapeHtml(opt.operator)}</span>
                     </div>
                     <div class="stop-copy">
                       <div class="stop-name">${escapeHtml(stopName)}</div>
                       <div class="stop-dest">${escapeHtml(destName)}</div>
                       <div class="stop-meta-line tabular-nums">
-                        <span class="nearest-tag">🚶 ${escapeHtml(strings.goToWalkBoard(walkM, formatDist(opt.walkDist), ''))}</span>
+                        <span class="nearest-tag">🚶 ${escapeHtml(strings.goToWalkBoard(walkM, formatDist(opt.walkDist)))}</span>
+                        <span>·</span>
+                        <span>${escapeHtml(strings.goToDropoffHint(dropoffName))}</span>
                       </div>
-                      <div class="stop-meta-line">${escapeHtml(strings.goToDropoffHint(dropoffName))}</div>
                     </div>
                   </div>
                   ${renderPrimaryEtaBlock(opt.etas, false)}
                 </div>
+
+                ${stepsHtml}
+
                 <div class="eta-card-footer">
-                  ${renderSecondaryEtaChips(opt.etas, false)}
+                  <span class="goto-expand-hint">${escapeHtml(isExpanded ? strings.goToHideDetail : strings.goToTapDetail)}</span>
                   <div class="card-actions">
-                    <button type="button" class="action-btn ${inHome ? 'primary' : ''}" data-goto-pin="${escapeHtml(opt.id)}" data-goto-preset="from_home">
-                      ${escapeHtml(inHome ? strings.pinnedHome : strings.pinHome)}
-                    </button>
-                    <button type="button" class="action-btn ${inReturn ? 'primary' : ''}" data-goto-pin="${escapeHtml(opt.id)}" data-goto-preset="going_home">
-                      ${escapeHtml(inReturn ? strings.pinnedReturn : strings.pinReturn)}
-                    </button>
+                    ${opt.canPin !== false
+                      ? `
+                        <button type="button" class="action-btn ${inHome ? 'primary' : ''}" data-goto-pin="${escapeHtml(opt.id)}" data-goto-preset="from_home">
+                          ${escapeHtml(inHome ? strings.pinnedHome : strings.pinHome)}
+                        </button>
+                        <button type="button" class="action-btn ${inReturn ? 'primary' : ''}" data-goto-pin="${escapeHtml(opt.id)}" data-goto-preset="going_home">
+                          ${escapeHtml(inReturn ? strings.pinnedReturn : strings.pinReturn)}
+                        </button>
+                      `
+                      : ''}
                   </div>
                 </div>
               </article>
@@ -2075,7 +2179,22 @@
       // Go To Pin button click
       const gotoPinBtn = e.target.closest('[data-goto-pin]');
       if (gotoPinBtn) {
+        e.stopPropagation();
         pinGoToOption(gotoPinBtn.dataset.gotoPin, gotoPinBtn.dataset.gotoPreset);
+        return;
+      }
+
+      // Go To Map external link click — let link open normally without toggling card
+      if (e.target.closest('.goto-map-link')) {
+        return;
+      }
+
+      // Go To Card tap to expand / collapse step-by-step instructions
+      const gotoToggleCard = e.target.closest('[data-goto-toggle]');
+      if (gotoToggleCard) {
+        const id = gotoToggleCard.dataset.gotoToggle;
+        state.goToExpandedId = state.goToExpandedId === id ? null : id;
+        renderGoToView();
         return;
       }
 

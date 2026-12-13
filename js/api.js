@@ -625,7 +625,81 @@ window.HK_API = (() => {
       .slice(0, 24);
   }
 
-  // ---- 8. Zero-API Destination Direct Route Finder (Whampoa, TST, Central, Kowloon Tong & more) ----
+  // ---- 8. Zero-API Destination Journey Finder (80M + MTR Combos, Direct Bus & Direct MTR) ----
+  const COMBO_80M_MTR_PLANS = {
+    tst: {
+      mtrLine: 'TWL',
+      mtrDir: 'DOWN',
+      mtrRideMin: 2,
+      transferMin: 3,
+      mtrSummaryTc: '荃灣綫 (往中環) 1 個站直達 尖沙咀站 (車程約 2 分)',
+      mtrSummaryEn: 'Tsuen Wan Line (to Central), 1 stop to Tsim Sha Tsui (~2 min)',
+      dropoffTc: '港鐵 尖沙咀站',
+      dropoffEn: 'MTR Tsim Sha Tsui Station'
+    },
+    central: {
+      mtrLine: 'TWL',
+      mtrDir: 'DOWN',
+      mtrRideMin: 7,
+      transferMin: 3,
+      mtrSummaryTc: '荃灣綫 (往中環) 3 個站直達 中環站 (車程約 7 分)',
+      mtrSummaryEn: 'Tsuen Wan Line (to Central), 3 stops to Central (~7 min)',
+      dropoffTc: '港鐵 中環站',
+      dropoffEn: 'MTR Central Station'
+    },
+    kowloon_tong: {
+      mtrLine: 'TWL',
+      mtrDir: 'UP',
+      mtrRideMin: 12,
+      transferMin: 4,
+      mtrSummaryTc: '荃灣綫 (往荃灣) 至油麻地/太子，對面月台轉觀塘綫往 九龍塘站 (約 12 分)',
+      mtrSummaryEn: 'Tsuen Wan Line (to Tsuen Wan) to YMT/Prince Edward, cross-platform to Kwun Tong Line → Kowloon Tong (~12 min)',
+      dropoffTc: '港鐵 九龍塘站 (又一城)',
+      dropoffEn: 'MTR Kowloon Tong (Festival Walk)'
+    },
+    whampoa: {
+      mtrLine: 'TWL',
+      mtrDir: 'UP',
+      mtrRideMin: 9,
+      transferMin: 4,
+      mtrSummaryTc: '荃灣綫 1 站到油麻地，同層轉觀塘綫 (往黃埔) 2 站到 黃埔站 (約 9 分)',
+      mtrSummaryEn: 'Tsuen Wan Line 1 stop to Yau Ma Tei, transfer Kwun Tong Line (to Whampoa) 2 stops (~9 min)',
+      dropoffTc: '港鐵 黃埔站',
+      dropoffEn: 'MTR Whampoa Station'
+    },
+    mong_kok: {
+      mtrLine: 'TWL',
+      mtrDir: 'UP',
+      mtrRideMin: 4,
+      transferMin: 3,
+      mtrSummaryTc: '荃灣綫 (往荃灣) 2 個站直達 旺角站 (車程約 4 分)',
+      mtrSummaryEn: 'Tsuen Wan Line (to Tsuen Wan), 2 stops to Mong Kok (~4 min)',
+      dropoffTc: '港鐵 旺角站',
+      dropoffEn: 'MTR Mong Kok Station'
+    },
+    causeway_bay: {
+      mtrLine: 'TWL',
+      mtrDir: 'DOWN',
+      mtrRideMin: 11,
+      transferMin: 4,
+      mtrSummaryTc: '荃灣綫 2 站到金鐘，對面月台轉港島綫 2 站到 銅鑼灣站 (約 11 分)',
+      mtrSummaryEn: 'Tsuen Wan Line 2 stops to Admiralty, cross-platform Island Line 2 stops to Causeway Bay (~11 min)',
+      dropoffTc: '港鐵 銅鑼灣站',
+      dropoffEn: 'MTR Causeway Bay Station'
+    }
+  };
+
+  function estimateBusRideMinutes(boardStop, alightStop, fallbackDistM) {
+    if (boardStop && alightStop && typeof boardStop.seq === 'number' && typeof alightStop.seq === 'number') {
+      const stopDelta = Math.max(1, alightStop.seq - boardStop.seq);
+      return Math.max(4, Math.min(45, Math.round(stopDelta * 2.2)));
+    }
+    if (fallbackDistM) {
+      return Math.max(5, Math.min(40, Math.round((fallbackDistM / 1000) * 4.5)));
+    }
+    return 12;
+  }
+
   async function findDirectRoutesToDestination(hubOrQuery, userCoords) {
     const hubs = window.HK_DATA.DESTINATION_HUBS || [];
     let hub = null;
@@ -664,7 +738,57 @@ window.HK_API = (() => {
     }
 
     const options = [];
-    const MAX_WALK_M = 1500;
+    const MAX_WALK_M = 1200;
+
+    // 0) GMB 80M -> Jordan Stn + MTR Combo option (whenever user is near Parc Palais / QEH stops 1-3!)
+    const comboPlan = COMBO_80M_MTR_PLANS[hub.id];
+    const gmb80mOutboundStops = window.HK_DATA.GMB_80M.stops.slice(0, 3);
+    let nearest80mOut = null;
+    let nearest80mDist = Infinity;
+    gmb80mOutboundStops.forEach((st) => {
+      const d = distanceMeters(userCoords.lat, userCoords.lng, st.lat, st.lng);
+      if (d != null && d < nearest80mDist) {
+        nearest80mDist = d;
+        nearest80mOut = st;
+      }
+    });
+
+    const comboTask = (async () => {
+      if (!comboPlan || !nearest80mOut || nearest80mDist > 550) return null;
+      const [eta80m, etaMtr] = await Promise.all([
+        fetchGmbRouteStopEta(2001557, 1, nearest80mOut.stopSeq).catch(() => []),
+        fetchMtrEta(comboPlan.mtrLine, 'JOR', comboPlan.mtrDir).catch(() => [])
+      ]);
+      const gmbRideMin = nearest80mOut.stopSeq === 1 ? 6 : nearest80mOut.stopSeq === 2 ? 5 : 3;
+      const walkM = Math.max(1, Math.round(nearest80mDist / 75));
+      const catch80m = eta80m.find((e) => e.min >= walkM) || eta80m[0];
+      const waitAndWalkMin = catch80m ? Math.max(walkM, catch80m.min) : walkM + 8;
+      const totalEstMin = waitAndWalkMin + gmbRideMin + comboPlan.transferMin + comboPlan.mtrRideMin;
+
+      return {
+        id: `combo-80m-${nearest80mOut.stopSeq}-${hub.id}`,
+        kind: 'combo',
+        operator: 'GMB',
+        route: '80M+MTR',
+        stopNameTc: nearest80mOut.nameTc,
+        stopNameEn: nearest80mOut.nameEn,
+        destTc: `80M 往佐敦站 → 轉港鐵往 ${hub.nameTc}`,
+        destEn: `80M to Jordan Stn → MTR to ${hub.nameEn}`,
+        dropoffTc: comboPlan.dropoffTc,
+        dropoffEn: comboPlan.dropoffEn,
+        mtrSummaryTc: comboPlan.mtrSummaryTc,
+        mtrSummaryEn: comboPlan.mtrSummaryEn,
+        mtrNextEtas: etaMtr,
+        gmbRideMin,
+        rideMin: gmbRideMin + comboPlan.transferMin + comboPlan.mtrRideMin,
+        totalEstMin,
+        lat: nearest80mOut.lat,
+        lng: nearest80mOut.lng,
+        walkDist: nearest80mDist,
+        etas: eta80m,
+        canPin: false
+      };
+    })();
 
     // 1) Direct MTR options from nearest station on matching lines
     const mtrTasks = (hub.mtrTargets || []).map(async (mt) => {
@@ -702,9 +826,16 @@ window.HK_API = (() => {
       const destLabelTc = dir === 'UP' ? lineObj.upDestTc : lineObj.downDestTc;
       const destLabelEn = dir === 'UP' ? lineObj.upDestEn : lineObj.downDestEn;
       const targetName = window.HK_DATA.MTR_STATION_NAME_MAP[mt.targetSta] || { tc: hub.nameTc, en: hub.nameEn };
+      const seqList = mt.seqOrder || window.HK_DATA.MTR_STATIONS.filter((s) => s.line === mt.line).map((s) => s.sta);
+      const stopsBetween = Math.max(1, Math.abs(seqList.indexOf(mt.targetSta) - seqList.indexOf(bestSt.sta)));
+      const rideMin = Math.max(2, stopsBetween * 2 + 1);
+      const walkM = Math.max(1, Math.round(bestDist / 75));
+      const catchEta = etas.find((e) => e.min >= walkM);
+      const boardTime = catchEta ? catchEta.min : walkM + 3;
 
       return {
         id: `mtr-${mt.line}-${bestSt.sta}-${dir}`,
+        kind: 'mtr',
         operator: 'MTR',
         route: mt.line,
         line: mt.line,
@@ -715,12 +846,15 @@ window.HK_API = (() => {
         stopNameEn: `MTR ${bestSt.nameEn} Station`,
         destTc: `${lineObj.nameTc} · ${destLabelTc}`,
         destEn: `${lineObj.nameEn} · ${destLabelEn}`,
-        dropoffTc: `港鐵 ${targetName.tc}站`,
-        dropoffEn: `MTR ${targetName.en} Station`,
+        dropoffTc: `港鐵 ${targetName.tc}站 (${stopsBetween}個站)`,
+        dropoffEn: `MTR ${targetName.en} Station (${stopsBetween} stop${stopsBetween > 1 ? 's' : ''})`,
+        rideMin,
+        totalEstMin: boardTime + rideMin,
         lat: bestSt.lat,
         lng: bestSt.lng,
         walkDist: bestDist,
-        etas
+        etas,
+        canPin: true
       };
     });
 
@@ -790,13 +924,24 @@ window.HK_API = (() => {
             }
           });
 
-          if (!alightStop && !destTextMatches) continue;
+          // Strict geometric check when hub has GPS coords — eliminates false matches like "Sau Mau Ping (Central)"!
+          if (hub.lat != null && hub.lng != null) {
+            if (!alightStop) continue;
+          } else if (!alightStop && !destTextMatches) {
+            continue;
+          }
           // Avoid suggesting boarding right at the final stop
           if (boardStop.seq >= stops[stops.length - 1].seq) continue;
 
           const etas = await fetchKmbEta(boardStop.stopId, rObj.route, rObj.serviceType || '1', dirInfo.bound).catch(() => []);
+          const rideMin = estimateBusRideMinutes(boardStop, alightStop, hub.lat != null ? distanceMeters(boardStop.lat, boardStop.lng, hub.lat, hub.lng) : null);
+          const walkM = Math.max(1, Math.round(boardDist / 75));
+          const catchEta = etas.find((e) => e.min >= walkM);
+          const boardTime = catchEta ? catchEta.min : (etas.length > 0 ? walkM + 15 : walkM + 30);
+
           return {
             id: `kmb-${rObj.route}-${dirInfo.bound}-${boardStop.stopId}`,
+            kind: 'bus',
             operator: 'KMB',
             route: rObj.route,
             serviceType: rObj.serviceType || '1',
@@ -808,10 +953,13 @@ window.HK_API = (() => {
             destEn: `To ${dirInfo.destEn}`,
             dropoffTc: alightStop ? alightStop.nameTc : dirInfo.destTc,
             dropoffEn: alightStop ? alightStop.nameEn : dirInfo.destEn,
+            rideMin,
+            totalEstMin: boardTime + rideMin,
             lat: boardStop.lat,
             lng: boardStop.lng,
             walkDist: boardDist,
-            etas
+            etas,
+            canPin: true
           };
         } catch {
           // continue checking other direction
@@ -861,12 +1009,22 @@ window.HK_API = (() => {
               }
             }
           });
-          if (!alightStop && !destMatches) continue;
+          if (hub.lat != null && hub.lng != null) {
+            if (!alightStop) continue;
+          } else if (!alightStop && !destMatches) {
+            continue;
+          }
           if (boardStop.seq >= stops[stops.length - 1].seq) continue;
 
           const etas = await fetchCtbEta(boardStop.stopId, code, bound).catch(() => []);
+          const rideMin = estimateBusRideMinutes(boardStop, alightStop, hub.lat != null ? distanceMeters(boardStop.lat, boardStop.lng, hub.lat, hub.lng) : null);
+          const walkM = Math.max(1, Math.round(boardDist / 75));
+          const catchEta = etas.find((e) => e.min >= walkM);
+          const boardTime = catchEta ? catchEta.min : (etas.length > 0 ? walkM + 15 : walkM + 30);
+
           return {
             id: `ctb-${code}-${bound}-${boardStop.stopId}`,
+            kind: 'bus',
             operator: 'CTB',
             route: code,
             bound,
@@ -877,10 +1035,13 @@ window.HK_API = (() => {
             destEn: `To ${destEn}`,
             dropoffTc: alightStop ? alightStop.nameTc : destTc,
             dropoffEn: alightStop ? alightStop.nameEn : destEn,
+            rideMin,
+            totalEstMin: boardTime + rideMin,
             lat: boardStop.lat,
             lng: boardStop.lng,
             walkDist: boardDist,
-            etas
+            etas,
+            canPin: true
           };
         } catch {
           // ignore direction failure
@@ -889,33 +1050,13 @@ window.HK_API = (() => {
       return null;
     });
 
-    const settled = await Promise.all([...mtrTasks, ...kmbTasks, ...ctbTasks]);
+    const settled = await Promise.all([comboTask, ...mtrTasks, ...kmbTasks, ...ctbTasks]);
     settled.forEach((item) => {
       if (item) options.push(item);
     });
 
-    // Rank by realistic time-to-board: never let an un-catchable 1-min train beat a nearby bus!
-    options.sort((a, b) => {
-      const walkA = Math.max(1, Math.round(a.walkDist / 75));
-      const walkB = Math.max(1, Math.round(b.walkDist / 75));
-      const catchA = a.etas.find((e) => e.min >= walkA);
-      const catchB = b.etas.find((e) => e.min >= walkB);
-      const boardA = catchA
-        ? catchA.min
-        : a.etas.length > 0
-        ? a.operator === 'MTR'
-          ? walkA + 3
-          : walkA + 18
-        : walkA + 45;
-      const boardB = catchB
-        ? catchB.min
-        : b.etas.length > 0
-        ? b.operator === 'MTR'
-          ? walkB + 3
-          : walkB + 18
-        : walkB + 45;
-      return (boardA + walkA * 0.25) - (boardB + walkB * 0.25);
-    });
+    // Rank by total estimated door-to-door journey time (walk + wait + ride + transfer)
+    options.sort((a, b) => (a.totalEstMin || 99) - (b.totalEstMin || 99));
 
     return { hub, options };
   }
