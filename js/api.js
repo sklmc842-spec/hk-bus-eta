@@ -14,7 +14,7 @@ window.HK_API = (() => {
   const MTR_BASE = 'https://rt.data.gov.hk/v1/transport/mtr/getSchedule.php';
   const HKO_BASE = 'https://data.weather.gov.hk/weatherAPI/opendata/weather.php';
 
-  // In-memory catalog & stop caches
+  // In-memory catalog & stop caches + in-flight promise deduplication
   const memCache = {
     kmbRoutes: null,
     kmbStopsMap: null,
@@ -22,6 +22,13 @@ window.HK_API = (() => {
     ctbStopsMap: new Map(),
     gmbRoutes: null,
     gmbStopCoordMap: new Map()
+  };
+
+  const inFlight = {
+    kmbRoutes: null,
+    kmbStopsMap: null,
+    ctbRoutes: null,
+    gmbRoutes: null
   };
 
   // Pre-seed GMB 80M coordinates so they never need extra lookups
@@ -85,16 +92,24 @@ window.HK_API = (() => {
     }
   }
 
-  async function fetchJson(url, timeoutMs = 9500) {
+  async function fetchJson(url, timeoutMs = 8500) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
-      const res = await fetch(url, { signal: controller.signal, cache: 'no-store' });
+      // Avoid cache:'no-store' which can trigger CORS preflight rejections on rt.data.gov.hk
+      const res = await fetch(url, { signal: controller.signal });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       return await res.json();
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  function withSoftTimeout(promise, ms, fallback = null) {
+    return Promise.race([
+      promise.catch(() => fallback),
+      new Promise((resolve) => setTimeout(() => resolve(fallback), ms))
+    ]);
   }
 
   // Haversine distance in meters
@@ -183,23 +198,31 @@ window.HK_API = (() => {
 
   async function getGmbRouteCatalog() {
     if (memCache.gmbRoutes) return memCache.gmbRoutes;
-    const cached = await idbGet('gmb_routes');
-    if (cached) {
-      memCache.gmbRoutes = cached;
-      return cached;
-    }
-    const json = await fetchJson(`${GMB_BASE}/route`);
-    const routesObj = (json && json.data && json.data.routes) || {};
-    const flat = [];
-    ['KLN', 'HKI', 'NT'].forEach((region) => {
-      const arr = routesObj[region] || [];
-      arr.forEach((code) => {
-        flat.push({ operator: 'GMB', region, route: String(code) });
-      });
-    });
-    memCache.gmbRoutes = flat;
-    idbSet('gmb_routes', flat);
-    return flat;
+    if (inFlight.gmbRoutes) return inFlight.gmbRoutes;
+    inFlight.gmbRoutes = (async () => {
+      try {
+        const cached = await idbGet('gmb_routes');
+        if (cached) {
+          memCache.gmbRoutes = cached;
+          return cached;
+        }
+        const json = await fetchJson(`${GMB_BASE}/route`);
+        const routesObj = (json && json.data && json.data.routes) || {};
+        const flat = [];
+        ['KLN', 'HKI', 'NT'].forEach((region) => {
+          const arr = routesObj[region] || [];
+          arr.forEach((code) => {
+            flat.push({ operator: 'GMB', region, route: String(code) });
+          });
+        });
+        memCache.gmbRoutes = flat;
+        idbSet('gmb_routes', flat);
+        return flat;
+      } finally {
+        inFlight.gmbRoutes = null;
+      }
+    })();
+    return inFlight.gmbRoutes;
   }
 
   async function fetchGmbRouteDetails(region, routeCode) {
@@ -257,62 +280,77 @@ window.HK_API = (() => {
   // ---- 2. KMB ----
   async function getKmbRouteCatalog() {
     if (memCache.kmbRoutes) return memCache.kmbRoutes;
-    const cached = await idbGet('kmb_routes');
-    if (cached) {
-      memCache.kmbRoutes = cached;
-      return cached;
-    }
-    const json = await fetchJson(`${KMB_BASE}/route/`);
-    const raw = (json && json.data) || [];
-    // Deduplicate by route + service_type = 1 preferred (keep outbound/inbound info)
-    const grouped = new Map();
-    raw.forEach((r) => {
-      const key = `${r.route}_${r.service_type}`;
-      if (!grouped.has(key)) {
-        grouped.set(key, {
-          operator: 'KMB',
-          route: r.route,
-          serviceType: r.service_type,
-          directions: {}
+    if (inFlight.kmbRoutes) return inFlight.kmbRoutes;
+    inFlight.kmbRoutes = (async () => {
+      try {
+        const cached = await idbGet('kmb_routes');
+        if (cached) {
+          memCache.kmbRoutes = cached;
+          return cached;
+        }
+        const json = await fetchJson(`${KMB_BASE}/route/`);
+        const raw = (json && json.data) || [];
+        const grouped = new Map();
+        raw.forEach((r) => {
+          const key = `${r.route}_${r.service_type}`;
+          if (!grouped.has(key)) {
+            grouped.set(key, {
+              operator: 'KMB',
+              route: r.route,
+              serviceType: r.service_type,
+              directions: {}
+            });
+          }
+          const entry = grouped.get(key);
+          entry.directions[r.bound] = {
+            bound: r.bound,
+            dirParam: r.bound === 'O' ? 'outbound' : 'inbound',
+            origTc: r.orig_tc,
+            origEn: r.orig_en,
+            destTc: r.dest_tc,
+            destEn: r.dest_en
+          };
         });
+        const list = Array.from(grouped.values());
+        memCache.kmbRoutes = list;
+        idbSet('kmb_routes', list);
+        return list;
+      } finally {
+        inFlight.kmbRoutes = null;
       }
-      const entry = grouped.get(key);
-      entry.directions[r.bound] = {
-        bound: r.bound,
-        dirParam: r.bound === 'O' ? 'outbound' : 'inbound',
-        origTc: r.orig_tc,
-        origEn: r.orig_en,
-        destTc: r.dest_tc,
-        destEn: r.dest_en
-      };
-    });
-    const list = Array.from(grouped.values());
-    memCache.kmbRoutes = list;
-    idbSet('kmb_routes', list);
-    return list;
+    })();
+    return inFlight.kmbRoutes;
   }
 
   async function getKmbStopsMap() {
     if (memCache.kmbStopsMap) return memCache.kmbStopsMap;
-    const cached = await idbGet('kmb_stops_map');
-    if (cached) {
-      memCache.kmbStopsMap = cached;
-      return cached;
-    }
-    const json = await fetchJson(`${KMB_BASE}/stop`, 12000);
-    const raw = (json && json.data) || [];
-    const map = {};
-    raw.forEach((s) => {
-      map[s.stop] = {
-        nameTc: s.name_tc,
-        nameEn: s.name_en,
-        lat: Number(s.lat),
-        lng: Number(s.long)
-      };
-    });
-    memCache.kmbStopsMap = map;
-    idbSet('kmb_stops_map', map);
-    return map;
+    if (inFlight.kmbStopsMap) return inFlight.kmbStopsMap;
+    inFlight.kmbStopsMap = (async () => {
+      try {
+        const cached = await idbGet('kmb_stops_map');
+        if (cached) {
+          memCache.kmbStopsMap = cached;
+          return cached;
+        }
+        const json = await fetchJson(`${KMB_BASE}/stop`, 12000);
+        const raw = (json && json.data) || [];
+        const map = {};
+        raw.forEach((s) => {
+          map[s.stop] = {
+            nameTc: s.name_tc,
+            nameEn: s.name_en,
+            lat: Number(s.lat),
+            lng: Number(s.long)
+          };
+        });
+        memCache.kmbStopsMap = map;
+        idbSet('kmb_stops_map', map);
+        return map;
+      } finally {
+        inFlight.kmbStopsMap = null;
+      }
+    })();
+    return inFlight.kmbStopsMap;
   }
 
   async function fetchKmbRouteStopsWithCoords(route, dirParam, serviceType = '1') {
@@ -358,30 +396,45 @@ window.HK_API = (() => {
   // ---- 3. Citybus (CTB v2) ----
   async function getCtbRouteCatalog() {
     if (memCache.ctbRoutes) return memCache.ctbRoutes;
-    const cached = await idbGet('ctb_routes');
-    if (cached) {
-      memCache.ctbRoutes = cached;
-      return cached;
-    }
-    const json = await fetchJson(`${CTB_BASE}/route/CTB`);
-    const raw = (json && json.data) || [];
-    const list = raw.map((r) => ({
-      operator: 'CTB',
-      route: r.route,
-      origTc: r.orig_tc,
-      origEn: r.orig_en,
-      destTc: r.dest_tc,
-      destEn: r.dest_en
-    }));
-    memCache.ctbRoutes = list;
-    idbSet('ctb_routes', list);
-    return list;
+    if (inFlight.ctbRoutes) return inFlight.ctbRoutes;
+    inFlight.ctbRoutes = (async () => {
+      try {
+        const cached = await idbGet('ctb_routes');
+        if (cached) {
+          memCache.ctbRoutes = cached;
+          return cached;
+        }
+        const json = await fetchJson(`${CTB_BASE}/route/CTB`, 6000);
+        const raw = (json && json.data) || [];
+        const list = raw.map((r) => ({
+          operator: 'CTB',
+          route: r.route,
+          origTc: r.orig_tc,
+          origEn: r.orig_en,
+          destTc: r.dest_tc,
+          destEn: r.dest_en
+        }));
+        memCache.ctbRoutes = list;
+        idbSet('ctb_routes', list);
+        return list;
+      } finally {
+        inFlight.ctbRoutes = null;
+      }
+    })();
+    return inFlight.ctbRoutes;
   }
 
+  // Cache individual CTB stop info in IndexedDB too so repeat lookups are instant!
   async function fetchCtbStopInfo(stopId) {
     if (memCache.ctbStopsMap.has(stopId)) return memCache.ctbStopsMap.get(stopId);
+    const idbKey = `ctb_stop_${stopId}`;
+    const cached = await idbGet(idbKey);
+    if (cached) {
+      memCache.ctbStopsMap.set(stopId, cached);
+      return cached;
+    }
     try {
-      const json = await fetchJson(`${CTB_BASE}/stop/${stopId}`, 6500);
+      const json = await fetchJson(`${CTB_BASE}/stop/${stopId}`, 5500);
       const d = json && json.data;
       if (!d) return null;
       const info = {
@@ -391,6 +444,7 @@ window.HK_API = (() => {
         lng: Number(d.long)
       };
       memCache.ctbStopsMap.set(stopId, info);
+      idbSet(idbKey, info);
       return info;
     } catch {
       return null;
@@ -398,11 +452,16 @@ window.HK_API = (() => {
   }
 
   async function fetchCtbRouteStopsWithCoords(route, dirParam) {
+    const cacheKey = `ctb_rs_${route}_${dirParam}`;
+    const cachedList = await idbGet(cacheKey);
+    if (cachedList && Array.isArray(cachedList) && cachedList.length) {
+      return cachedList;
+    }
     const json = await fetchJson(`${CTB_BASE}/route-stop/CTB/${encodeURIComponent(route)}/${dirParam}`);
     const list = (json && json.data) || [];
-    // Fetch stop metadata in batches of 10 to stay snappy and polite
+    // Fetch stop metadata in fast parallel batches of 16
     const results = [];
-    const batchSize = 10;
+    const batchSize = 16;
     for (let i = 0; i < list.length; i += batchSize) {
       const slice = list.slice(i, i + batchSize);
       const batchRes = await Promise.all(
@@ -420,7 +479,91 @@ window.HK_API = (() => {
       );
       results.push(...batchRes);
     }
+    if (results.length > 0 && results.every((s) => s.lat != null)) {
+      idbSet(cacheKey, results);
+    }
     return results;
+  }
+
+  // ---- Combined KMB + CTB Joint Route ETA Merger ----
+  // Merges live ETAs from both operators, deduplicates identical trips, and sorts soonest-first!
+  function mergeJointEtas(kmbEtas, ctbEtas) {
+    const combined = [
+      ...(kmbEtas || []).map((e) => ({ ...e, co: 'KMB' })),
+      ...(ctbEtas || []).map((e) => ({ ...e, co: 'CTB' }))
+    ]
+      .filter((e) => typeof e.min === 'number')
+      .sort((a, b) => a.min - b.min || (a.isGps === b.isGps ? 0 : a.isGps ? -1 : 1));
+
+    // Deduplicate if both feeds report the exact same departure time (within 1 min) from the same co or duplicate timestamp
+    const deduped = [];
+    for (const item of combined) {
+      const dup = deduped.find(
+        (x) => x.clock && item.clock && x.clock === item.clock && x.co === item.co
+      );
+      if (!dup) deduped.push(item);
+      if (deduped.length >= 3) break;
+    }
+    return deduped;
+  }
+
+  // Find the matching CTB stopId closest to a given KMB stop's coordinates (for Joint routes like 103, 104, 112)
+  async function resolveMatchingCtbStop(route, lat, lng, preferredDirParam) {
+    if (lat == null || lng == null) return null;
+    const dirsToTry = preferredDirParam === 'inbound' ? ['inbound', 'outbound'] : ['outbound', 'inbound'];
+    let bestMatch = null;
+    let bestDist = Infinity;
+
+    for (const dirParam of dirsToTry) {
+      try {
+        const stops = await fetchCtbRouteStopsWithCoords(route, dirParam);
+        stops.forEach((st) => {
+          const d = distanceMeters(lat, lng, st.lat, st.lng);
+          if (d != null && d < bestDist) {
+            bestDist = d;
+            bestMatch = { stopId: st.stopId, bound: dirParam === 'outbound' ? 'O' : 'I', dist: d };
+          }
+        });
+        if (bestMatch && bestDist <= 140) break;
+      } catch {
+        // try next direction
+      }
+    }
+    return bestMatch && bestDist <= 220 ? bestMatch : null;
+  }
+
+  async function fetchJointBusEta(kmbStopId, route, serviceType = '1', kmbBound = null, lat = null, lng = null, knownCtbStopId = null, knownCtbBound = null) {
+    const kmbPromise = fetchKmbEta(kmbStopId, route, serviceType, kmbBound).catch(() => []);
+    const ctbPromise = withSoftTimeout(
+      (async () => {
+        let ctbStopId = knownCtbStopId;
+        let ctbBound = knownCtbBound;
+        if (!ctbStopId && lat != null && lng != null) {
+          const matched = await resolveMatchingCtbStop(route, lat, lng, kmbBound === 'I' ? 'inbound' : 'outbound');
+          if (matched) {
+            ctbStopId = matched.stopId;
+            ctbBound = matched.bound;
+          }
+        }
+        if (!ctbStopId) return [];
+        return await fetchCtbEta(ctbStopId, route, ctbBound);
+      })(),
+      4000,
+      []
+    );
+
+    const [kmbEtas, ctbEtas] = await Promise.all([kmbPromise, ctbPromise]);
+    return mergeJointEtas(kmbEtas, ctbEtas);
+  }
+
+  // Background pre-warmer so KMB/CTB/GMB catalogs & KMB stops are ready instantly on first tap!
+  function prewarmCatalogs() {
+    Promise.allSettled([
+      getKmbRouteCatalog(),
+      getKmbStopsMap(),
+      getCtbRouteCatalog(),
+      getGmbRouteCatalog()
+    ]);
   }
 
   async function fetchCtbEta(stopId, route, dir = null) {
@@ -472,6 +615,18 @@ window.HK_API = (() => {
     try {
       if (pin.operator === 'GMB') {
         return await fetchGmbRouteStopEta(pin.routeId, pin.routeSeq, pin.stopSeq);
+      }
+      if (pin.operator === 'JOINT') {
+        return await fetchJointBusEta(
+          pin.stopId,
+          pin.route,
+          pin.serviceType || '1',
+          pin.bound || null,
+          pin.lat,
+          pin.lng,
+          pin.ctbStopId || null,
+          pin.ctbBound || null
+        );
       }
       if (pin.operator === 'KMB') {
         return await fetchKmbEta(pin.stopId, pin.route, pin.serviceType || '1', pin.bound || null);
@@ -549,60 +704,91 @@ window.HK_API = (() => {
       }
     });
 
-    // Fetch official route catalogs in parallel (cached in IndexedDB after first load)
-    const [gmbRes, kmbRes, ctbRes] = await Promise.allSettled([
-      getGmbRouteCatalog(),
-      getKmbRouteCatalog(),
-      getCtbRouteCatalog()
+    // Fetch official route catalogs in parallel (2.5s soft cap on CTB so slow rt.data.gov.hk never stalls search!)
+    const [gmbRes, kmbRes, ctbList] = await Promise.all([
+      getGmbRouteCatalog().catch(() => []),
+      getKmbRouteCatalog().catch(() => []),
+      withSoftTimeout(getCtbRouteCatalog(), 2500, [])
     ]);
 
     const busMatches = [];
 
-    if (gmbRes.status === 'fulfilled') {
-      gmbRes.value.forEach((r) => {
-        const ru = r.route.toUpperCase();
-        if (ru === q || ru.startsWith(q)) {
-          const is80m = ru === '80M' && r.region === 'KLN';
-          busMatches.push({
-            operator: 'GMB',
-            region: r.region,
-            route: r.route,
-            titleTc: is80m ? '專線小巴 80M · 君頤峰 ↔ 佐敦站' : `專線小巴 ${r.route} (${r.region === 'KLN' ? '九龍' : r.region === 'HKI' ? '港島' : '新界'})`,
-            titleEn: is80m ? 'GMB 80M · Parc Palais ↔ Jordan Stn' : `GMB ${r.route} (${r.region})`,
-            subtitleTc: is80m ? '循環線 · 全部 7 站 · 點擊查看最近車站' : '點擊載入路線站點與最近車站實時到站',
-            subtitleEn: is80m ? 'Circular · 7 stops · Tap for nearest stop' : 'Tap to load stops & nearest live ETA',
-            score: is80m ? 150 : (ru === q ? (r.region === 'KLN' ? 115 : 95) : 70)
-          });
-        }
-      });
-    }
+    gmbRes.forEach((r) => {
+      const ru = r.route.toUpperCase();
+      if (ru === q || ru.startsWith(q)) {
+        const is80m = ru === '80M' && r.region === 'KLN';
+        busMatches.push({
+          operator: 'GMB',
+          region: r.region,
+          route: r.route,
+          titleTc: is80m ? '往 佐敦站 ↔ 君頤峰 (循環線)' : `專線小巴 ${r.route} (${r.region === 'KLN' ? '九龍' : r.region === 'HKI' ? '港島' : '新界'})`,
+          titleEn: is80m ? 'Jordan Stn ↔ Parc Palais (Circular)' : `GMB ${r.route} (${r.region})`,
+          subtitleTc: is80m ? '九龍專線小巴 80M · 全部 7 站' : '專線小巴 · 點選查看最近車站',
+          subtitleEn: is80m ? 'KLN Minibus 80M · All 7 stops' : 'Green Minibus · Tap for nearest stop',
+          score: is80m ? 160 : (ru === q ? (r.region === 'KLN' ? 115 : 95) : 70)
+        });
+      }
+    });
 
-    if (kmbRes.status === 'fulfilled') {
-      const seenKmb = new Set();
-      kmbRes.value.forEach((r) => {
-        const ru = r.route.toUpperCase();
-        if ((ru === q || ru.startsWith(q)) && (r.serviceType === '1' || !seenKmb.has(ru))) {
-          seenKmb.add(ru);
-          const out = r.directions.O || r.directions.I;
+    // Build lookup of CTB routes + pre-seeded JOINT routes so KMB+CTB ALWAYS combine instantly!
+    const ctbMap = new Map();
+    (ctbList || []).forEach((r) => {
+      ctbMap.set(r.route.toUpperCase(), r);
+    });
+    const knownJoint = window.HK_DATA.JOINT_KMB_CTB_ROUTES || new Set();
+    const handledJointRoutes = new Set();
+
+    const seenKmb = new Set();
+    kmbRes.forEach((r) => {
+      const ru = r.route.toUpperCase();
+      if ((ru === q || ru.startsWith(q)) && (r.serviceType === '1' || !seenKmb.has(ru))) {
+        seenKmb.add(ru);
+        const isJoint = ctbMap.has(ru) || knownJoint.has(ru);
+        if (isJoint) handledJointRoutes.add(ru);
+        const op = isJoint ? 'JOINT' : 'KMB';
+        const opLabelTc = isJoint ? '九巴/城巴聯營' : '九巴';
+        const opLabelEn = isJoint ? 'KMB + Citybus Joint' : 'KMB';
+
+        // Emit each direction directly in search results so user chooses direction FIRST in 1 tap!
+        const dirKeys = ['O', 'I'].filter((k) => r.directions && r.directions[k]);
+        dirKeys.forEach((boundKey, idx) => {
+          const d = r.directions[boundKey];
           busMatches.push({
-            operator: 'KMB',
+            operator: op,
+            isJoint,
             route: r.route,
             serviceType: r.serviceType,
             directions: r.directions,
-            titleTc: `九巴 ${r.route} · ${out ? `${out.origTc} ↔ ${out.destTc}` : ''}`,
-            titleEn: `KMB ${r.route} · ${out ? `${out.origEn} ↔ ${out.destEn}` : ''}`,
-            subtitleTc: '點擊自動定位最近車站並查看實時到站',
-            subtitleEn: 'Tap to auto-locate nearest stop & live ETA',
-            score: ru === q ? 110 : 75
+            initialBound: boundKey,
+            titleTc: `往 ${d.destTc}`,
+            titleEn: `To ${d.destEn}`,
+            subtitleTc: `${opLabelTc} · 由 ${d.origTc} 開出`,
+            subtitleEn: `${opLabelEn} · From ${d.origEn}`,
+            score: (ru === q ? (isJoint ? 125 : 115) : 75) - idx * 0.5
           });
-        }
-      });
-    }
+        });
+      }
+    });
 
-    if (ctbRes.status === 'fulfilled') {
-      ctbRes.value.forEach((r) => {
-        const ru = r.route.toUpperCase();
-        if (ru === q || ru.startsWith(q)) {
+    // Remaining CTB-only routes (also split directly into Outbound & Inbound!)
+    (ctbList || []).forEach((r) => {
+      const ru = r.route.toUpperCase();
+      if ((ru === q || ru.startsWith(q)) && !handledJointRoutes.has(ru)) {
+        busMatches.push({
+          operator: 'CTB',
+          route: r.route,
+          origTc: r.origTc,
+          origEn: r.origEn,
+          destTc: r.destTc,
+          destEn: r.destEn,
+          initialBound: 'O',
+          titleTc: `往 ${r.destTc}`,
+          titleEn: `To ${r.destEn}`,
+          subtitleTc: `城巴 · 由 ${r.origTc} 開出`,
+          subtitleEn: `Citybus · From ${r.origEn}`,
+          score: ru === q ? 112 : 72
+        });
+        if (r.origTc && r.origTc !== r.destTc) {
           busMatches.push({
             operator: 'CTB',
             route: r.route,
@@ -610,19 +796,20 @@ window.HK_API = (() => {
             origEn: r.origEn,
             destTc: r.destTc,
             destEn: r.destEn,
-            titleTc: `城巴 ${r.route} · ${r.origTc} ↔ ${r.destTc}`,
-            titleEn: `Citybus ${r.route} · ${r.origEn} ↔ ${r.destEn}`,
-            subtitleTc: '點擊自動定位最近車站並查看實時到站',
-            subtitleEn: 'Tap to auto-locate nearest stop & live ETA',
-            score: ru === q ? 108 : 72
+            initialBound: 'I',
+            titleTc: `往 ${r.origTc}`,
+            titleEn: `To ${r.origEn}`,
+            subtitleTc: `城巴 · 由 ${r.destTc} 開出`,
+            subtitleEn: `Citybus · From ${r.destEn}`,
+            score: (ru === q ? 112 : 72) - 0.5
           });
         }
-      });
-    }
+      }
+    });
 
     return [...busMatches, ...mtrMatches]
       .sort((a, b) => b.score - a.score || a.route.localeCompare(b.route))
-      .slice(0, 24);
+      .slice(0, 28);
   }
 
   // ---- 8. Zero-API Destination Journey Finder (80M + MTR Combos, Direct Bus & Direct MTR) ----
@@ -858,8 +1045,15 @@ window.HK_API = (() => {
       };
     });
 
-    // 2) Direct KMB bus options (curated corridor routes + catalog terminus matches)
-    const kmbCatalog = await getKmbRouteCatalog().catch(() => []);
+    // 2) Direct KMB (and Joint KMB+CTB!) bus options (2.5s soft cap on CTB catalog so search stays snappy)
+    const [kmbCatalog, ctbCatalogAll] = await Promise.all([
+      getKmbRouteCatalog().catch(() => []),
+      withSoftTimeout(getCtbRouteCatalog(), 2500, [])
+    ]);
+    const ctbRouteSetAll = new Set([
+      ...((window.HK_DATA.JOINT_KMB_CTB_ROUTES) || []),
+      ...(ctbCatalogAll || []).map((r) => r.route.toUpperCase())
+    ]);
     const kmbRouteSet = new Set(hub.kmbCandidates || []);
 
     // Also include up to 4 dynamic KMB catalog routes whose destination matches hub keywords
@@ -933,16 +1127,19 @@ window.HK_API = (() => {
           // Avoid suggesting boarding right at the final stop
           if (boardStop.seq >= stops[stops.length - 1].seq) continue;
 
-          const etas = await fetchKmbEta(boardStop.stopId, rObj.route, rObj.serviceType || '1', dirInfo.bound).catch(() => []);
+          const isJoint = ctbRouteSetAll.has(rObj.route.toUpperCase());
+          const etas = isJoint
+            ? await fetchJointBusEta(boardStop.stopId, rObj.route, rObj.serviceType || '1', dirInfo.bound, boardStop.lat, boardStop.lng).catch(() => [])
+            : await fetchKmbEta(boardStop.stopId, rObj.route, rObj.serviceType || '1', dirInfo.bound).catch(() => []);
           const rideMin = estimateBusRideMinutes(boardStop, alightStop, hub.lat != null ? distanceMeters(boardStop.lat, boardStop.lng, hub.lat, hub.lng) : null);
           const walkM = Math.max(1, Math.round(boardDist / 75));
           const catchEta = etas.find((e) => e.min >= walkM);
           const boardTime = catchEta ? catchEta.min : (etas.length > 0 ? walkM + 15 : walkM + 30);
 
           return {
-            id: `kmb-${rObj.route}-${dirInfo.bound}-${boardStop.stopId}`,
+            id: `${isJoint ? 'joint' : 'kmb'}-${rObj.route}-${dirInfo.bound}-${boardStop.stopId}`,
             kind: 'bus',
-            operator: 'KMB',
+            operator: isJoint ? 'JOINT' : 'KMB',
             route: rObj.route,
             serviceType: rObj.serviceType || '1',
             bound: dirInfo.bound,
@@ -968,11 +1165,9 @@ window.HK_API = (() => {
       return null;
     });
 
-    // 3) Direct Citybus candidates (max 2 non-KMB routes to stay fast and avoid CTB rate limits)
+    // 3) Direct Citybus-only candidates (non-KMB routes only — joint routes are already merged above!)
     const ctbFilteredCodes = (hub.ctbCandidates || []).filter((code) => !kmbRouteSet.has(code)).slice(0, 2);
-    const ctbCatalog = ctbFilteredCodes.length > 0
-      ? await getCtbRouteCatalog().catch(() => [])
-      : [];
+    const ctbCatalog = ctbCatalogAll;
     const ctbTasks = ctbFilteredCodes.map(async (code) => {
       const rInfo = ctbCatalog.find((r) => r.route === code);
       if (!rInfo) return null;
@@ -1071,6 +1266,8 @@ window.HK_API = (() => {
     fetchKmbEta,
     fetchCtbRouteStopsWithCoords,
     fetchCtbEta,
+    fetchJointBusEta,
+    prewarmCatalogs,
     fetchMtrEta,
     fetchPinEta,
     fetchHkoWeather,

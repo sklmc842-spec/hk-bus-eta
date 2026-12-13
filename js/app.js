@@ -69,6 +69,7 @@
     modalDirections: [],
     modalActiveDirIdx: 0,
     modalStops: [],
+    modalSelectedKey: null,
     modalStopsEtas: {},
     modalLoading: false
   };
@@ -572,13 +573,18 @@
     detailsEl.innerHTML = metrics.map((m) => `<span>${escapeHtml(m)}</span>`).join('');
   }
 
+  function getOperatorLabel(op) {
+    if (op === 'JOINT') return t().opJoint || '聯營';
+    return op;
+  }
+
   function renderPrimaryEtaBlock(etas, loading) {
     const strings = t();
     if (loading) {
       return `
         <div class="eta-primary">
-          <div class="skeleton" style="width:68px;height:24px;"></div>
-          <div class="skeleton" style="width:54px;height:14px;margin-top:6px;"></div>
+          <div class="skeleton" style="width:74px;height:28px;"></div>
+          <div class="skeleton" style="width:58px;height:14px;margin-top:6px;"></div>
         </div>
       `;
     }
@@ -606,6 +612,7 @@
       <div class="eta-primary">
         ${primaryHtml}
         <div class="eta-source-row tabular-nums">
+          ${first.co ? `<span class="co-mini co-${escapeHtml(first.co)}">${escapeHtml(first.co)}</span>` : ''}
           ${first.clock ? `<span>${escapeHtml(first.clock)}</span>` : ''}
           <span class="source-badge ${badgeClass}">${badgeInner}</span>
         </div>
@@ -618,8 +625,8 @@
     if (loading) {
       return `
         <div class="next-etas-row">
-          <div class="skeleton" style="width:74px;height:24px;"></div>
-          <div class="skeleton" style="width:74px;height:24px;"></div>
+          <div class="skeleton" style="width:78px;height:26px;"></div>
+          <div class="skeleton" style="width:78px;height:26px;"></div>
         </div>
       `;
     }
@@ -647,6 +654,7 @@
                 ${indicator}
                 <strong>${escapeHtml(label)}</strong>
                 ${e.clock ? `<span class="eta-chip-clock">${escapeHtml(e.clock)}</span>` : ''}
+                ${e.co ? `<span class="co-mini co-${escapeHtml(e.co)}">${escapeHtml(e.co)}</span>` : ''}
               </span>
             `;
           })
@@ -1064,7 +1072,7 @@
           <div class="eta-card-left">
             <div class="op-badge-col">
               <span class="op-badge op-${escapeHtml(pin.operator)}" style="${badgeStyle}">${escapeHtml(pin.route)}</span>
-              <span class="op-tag-text">${escapeHtml(pin.operator)}</span>
+              <span class="op-tag-text">${escapeHtml(getOperatorLabel(pin.operator))}</span>
             </div>
             <div class="stop-copy">
               <div class="stop-name">${escapeHtml(stopName)}</div>
@@ -1500,7 +1508,7 @@
               <div class="eta-card-left" style="align-items:center;">
                 <div class="op-badge-col">
                   <span class="op-badge op-${escapeHtml(item.operator)}" style="${badgeStyle}">${escapeHtml(item.route)}</span>
-                  <span class="op-tag-text">${escapeHtml(item.operator)}</span>
+                  <span class="op-tag-text">${escapeHtml(getOperatorLabel(item.operator))}</span>
                 </div>
                 <div class="stop-copy">
                   <div class="stop-name">${escapeHtml(title)}</div>
@@ -1508,7 +1516,7 @@
                   ${distM != null ? `<div class="stop-meta-line tabular-nums">📍 ${formatDist(distM)}</div>` : ''}
                 </div>
               </div>
-              <span class="action-btn primary" style="pointer-events:none;">${escapeHtml(strings.allStopsBtn)} ›</span>
+              <span class="search-arrow-chevron" aria-hidden="true">›</span>
             </div>
           </article>
         `;
@@ -1516,12 +1524,13 @@
       .join('');
   }
 
-  // ---- Route Stops & Nearest-Stop Picker Modal ----
+  // ---- Route Stops & Nearest-Stop Picker Modal (Mobile-First Hero + Scannable Stops) ----
   async function openRouteModal(routeItem) {
     state.modalRoute = routeItem;
     state.modalDirections = [];
     state.modalActiveDirIdx = 0;
     state.modalStops = [];
+    state.modalSelectedKey = null;
     state.modalStopsEtas = {};
     state.modalLoading = true;
 
@@ -1534,28 +1543,18 @@
       if (routeItem.operator === 'MTR') {
         const lineObj = DATA.MTR_LINES[routeItem.line];
         const stObj = DATA.MTR_STATIONS.find((s) => s.line === routeItem.line && s.sta === routeItem.sta);
-        state.modalDirections = [
-          {
-            labelTc: lineObj.downDestTc,
-            labelEn: lineObj.downDestEn,
-            dir: 'DOWN'
-          },
-          {
-            labelTc: lineObj.upDestTc,
-            labelEn: lineObj.upDestEn,
-            dir: 'UP'
-          }
-        ];
-        // Show both directions of this MTR station right away!
         const [downEtas, upEtas] = await Promise.all([
           API.fetchMtrEta(routeItem.line, routeItem.sta, 'DOWN'),
           API.fetchMtrEta(routeItem.line, routeItem.sta, 'UP')
         ]);
+        const stDist = getDistanceTo(stObj.lat, stObj.lng);
         state.modalStops = [
           {
             key: `mtr-${routeItem.line}-${routeItem.sta}-DOWN`,
             seq: 1,
             dir: 'DOWN',
+            isNearest: true,
+            dist: stDist,
             nameTc: `港鐵 ${stObj.nameTc}站 · ${lineObj.downDestTc}`,
             nameEn: `MTR ${stObj.nameEn} Stn · ${lineObj.downDestEn}`,
             stopNameTc: `港鐵 ${stObj.nameTc}站`,
@@ -1569,6 +1568,8 @@
             key: `mtr-${routeItem.line}-${routeItem.sta}-UP`,
             seq: 2,
             dir: 'UP',
+            isNearest: false,
+            dist: stDist,
             nameTc: `港鐵 ${stObj.nameTc}站 · ${lineObj.upDestTc}`,
             nameEn: `MTR ${stObj.nameEn} Stn · ${lineObj.upDestEn}`,
             stopNameTc: `港鐵 ${stObj.nameTc}站`,
@@ -1581,7 +1582,8 @@
         ];
         state.modalStopsEtas[state.modalStops[0].key] = downEtas;
         state.modalStopsEtas[state.modalStops[1].key] = upEtas;
-        state.modalDirections = []; // Both shown together cleanly
+        state.modalSelectedKey = state.modalStops[0].key;
+        state.modalDirections = [];
         state.modalLoading = false;
         renderModal();
         return;
@@ -1613,7 +1615,7 @@
             }));
           }
         }
-      } else if (routeItem.operator === 'KMB') {
+      } else if (routeItem.operator === 'KMB' || routeItem.operator === 'JOINT') {
         const dirs = [];
         if (routeItem.directions && routeItem.directions.O) {
           const o = routeItem.directions.O;
@@ -1661,7 +1663,13 @@
         ];
       }
 
-      await loadModalDirectionStops(0);
+      // Open directly on the direction the user chose in search results!
+      let startIdx = 0;
+      if (routeItem.initialBound && state.modalDirections.length > 1) {
+        const foundIdx = state.modalDirections.findIndex((d) => d.bound === routeItem.initialBound);
+        if (foundIdx >= 0) startIdx = foundIdx;
+      }
+      await loadModalDirectionStops(startIdx);
     } catch {
       state.modalLoading = false;
       renderModal();
@@ -1672,6 +1680,7 @@
     state.modalActiveDirIdx = dirIdx;
     state.modalLoading = true;
     state.modalStops = [];
+    state.modalSelectedKey = null;
     state.modalStopsEtas = {};
     renderModal();
 
@@ -1687,14 +1696,14 @@
       let stops = [];
       if (routeItem.operator === 'GMB') {
         stops = await API.fetchGmbRouteStopsWithCoords(dir.routeId, dir.routeSeq);
-      } else if (routeItem.operator === 'KMB') {
+      } else if (routeItem.operator === 'KMB' || routeItem.operator === 'JOINT') {
         stops = await API.fetchKmbRouteStopsWithCoords(routeItem.route, dir.dirParam, dir.serviceType);
       } else if (routeItem.operator === 'CTB') {
         stops = await API.fetchCtbRouteStopsWithCoords(routeItem.route, dir.dirParam);
       }
 
-      // Compute distance from current GPS / anchor and identify the nearest stop!
-      let nearestIdx = -1;
+      // Compute distance from GPS and find nearest stop (keeping natural route order in the list!)
+      let nearestIdx = 0;
       let minDist = Infinity;
       stops.forEach((st, idx) => {
         st.dist = getDistanceTo(st.lat, st.lng);
@@ -1705,21 +1714,19 @@
         }
       });
 
-      // Mark nearest stop and float it to the top for instant one-glance clarity!
-      if (nearestIdx >= 0) {
+      if (stops[nearestIdx]) {
         stops[nearestIdx].isNearest = true;
-        const [nearest] = stops.splice(nearestIdx, 1);
-        stops.unshift(nearest);
+        state.modalSelectedKey = stops[nearestIdx].key;
       }
 
       state.modalStops = stops;
       state.modalLoading = false;
       renderModal();
 
-      // Auto-fetch live ETA for the nearest stop (and top 2 stops) immediately!
-      const toPreload = stops.slice(0, 2);
-      await Promise.all(toPreload.map((st) => fetchModalStopEta(st)));
-      renderModal();
+      // Immediately fetch live ETA for the nearest stop (shown in the top Hero Card!)
+      if (stops[nearestIdx]) {
+        await fetchModalStopEta(stops[nearestIdx]);
+      }
     } catch {
       state.modalLoading = false;
       renderModal();
@@ -1729,8 +1736,15 @@
   async function fetchModalStopEta(stop) {
     const routeItem = state.modalRoute;
     const dir = state.modalDirections[state.modalActiveDirIdx];
-    if (!routeItem || !dir) return;
+    if (!routeItem) return;
+    if (routeItem.operator === 'MTR') {
+      state.modalSelectedKey = stop.key;
+      renderModal();
+      return;
+    }
+    if (!dir) return;
 
+    state.modalSelectedKey = stop.key;
     state.modalStopsEtas[stop.key] = 'loading';
     renderModal();
 
@@ -1738,6 +1752,8 @@
       let etas = [];
       if (routeItem.operator === 'GMB') {
         etas = await API.fetchGmbRouteStopEta(dir.routeId, dir.routeSeq, stop.seq);
+      } else if (routeItem.operator === 'JOINT') {
+        etas = await API.fetchJointBusEta(stop.stopId, routeItem.route, dir.serviceType, dir.bound, stop.lat, stop.lng);
       } else if (routeItem.operator === 'KMB') {
         etas = await API.fetchKmbEta(stop.stopId, routeItem.route, dir.serviceType, dir.bound);
       } else if (routeItem.operator === 'CTB') {
@@ -1798,10 +1814,10 @@
       };
     }
 
-    if (routeItem.operator === 'KMB') {
+    if (routeItem.operator === 'KMB' || routeItem.operator === 'JOINT') {
       return {
-        id: `kmb-${routeItem.route}-${dir.bound}-${stop.stopId}`,
-        operator: 'KMB',
+        id: `${routeItem.operator.toLowerCase()}-${routeItem.route}-${dir.bound}-${stop.stopId}`,
+        operator: routeItem.operator,
         route: routeItem.route,
         serviceType: dir.serviceType || '1',
         bound: dir.bound,
@@ -1882,26 +1898,32 @@
     badge.style.cssText = routeItem.color ? `background:${routeItem.color};color:#fff;` : '';
     badge.textContent = routeItem.route;
 
-    document.getElementById('routeModalTitle').textContent =
-      state.lang === 'zh' ? routeItem.titleTc : routeItem.titleEn;
-
     const dir = state.modalDirections[state.modalActiveDirIdx];
-    document.getElementById('routeModalSubtitle').textContent = dir
+    document.getElementById('routeModalTitle').textContent = dir
       ? state.lang === 'zh'
         ? dir.labelTc
         : dir.labelEn
       : state.lang === 'zh'
-      ? routeItem.subtitleTc
-      : routeItem.subtitleEn;
+      ? routeItem.titleTc
+      : routeItem.titleEn;
 
-    // Direction switcher bar
+    document.getElementById('routeModalSubtitle').textContent =
+      routeItem.operator === 'JOINT'
+        ? state.lang === 'zh'
+          ? '九巴 / 城巴聯營 · 已自動合併最快班次'
+          : 'KMB + Citybus Joint · Combined live arrivals'
+        : state.lang === 'zh'
+        ? routeItem.subtitleTc
+        : routeItem.subtitleEn;
+
+    // Compact direction switcher bar (only shown if route has 2 directions)
     const dirBar = document.getElementById('routeModalDirSwitch');
     if (state.modalDirections.length > 1) {
       dirBar.classList.remove('hidden');
       dirBar.innerHTML = state.modalDirections
         .map(
           (d, idx) => `
-          <button type="button" class="mini-pill-btn ${idx === state.modalActiveDirIdx ? 'active' : ''}" data-modal-dir="${idx}" style="flex:1;padding:7px 10px;">
+          <button type="button" class="mini-pill-btn ${idx === state.modalActiveDirIdx ? 'active' : ''}" data-modal-dir="${idx}" style="flex:1;padding:8px 10px;text-align:center;">
             ${escapeHtml(state.lang === 'zh' ? d.labelTc : d.labelEn)}
           </button>
         `
@@ -1916,8 +1938,9 @@
     if (state.modalLoading) {
       body.innerHTML = `
         <div class="empty-state">${escapeHtml(strings.loadingStops)}</div>
-        <div class="skeleton" style="height:64px;"></div>
-        <div class="skeleton" style="height:64px;"></div>
+        <div class="skeleton" style="height:120px;border-radius:16px;"></div>
+        <div class="skeleton" style="height:48px;"></div>
+        <div class="skeleton" style="height:48px;"></div>
       `;
       return;
     }
@@ -1927,50 +1950,94 @@
       return;
     }
 
-    body.innerHTML = state.modalStops
-      .map((st) => {
-        const etasOrState = state.modalStopsEtas[st.key];
-        const isLoadingEta = etasOrState === 'loading';
-        const hasLoadedEta = Array.isArray(etasOrState);
-        const name = state.lang === 'zh' ? st.nameTc : st.nameEn;
-        const walkM = walkMinutes(st.dist);
+    // 1) Prominent Selected / Nearest Stop HERO Card (Station + Live ETA front and center!)
+    const activeStop =
+      state.modalStops.find((s) => s.key === state.modalSelectedKey) || state.modalStops[0];
+    const activeEtasState = state.modalStopsEtas[activeStop.key];
+    const activeLoading = activeEtasState === 'loading' || activeEtasState === undefined;
+    const activeEtas = Array.isArray(activeEtasState) ? activeEtasState : [];
+    const activeName = state.lang === 'zh' ? activeStop.nameTc : activeStop.nameEn;
+    const activeWalkM = walkMinutes(activeStop.dist);
 
-        const candidatePin = buildPinObjectFromModalStop(st);
-        const existingPin = state.pins.find((p) => p.id === candidatePin.id);
-        const inHome = Boolean(existingPin && existingPin.presets.includes('from_home'));
-        const inReturn = Boolean(existingPin && existingPin.presets.includes('going_home'));
+    const candidatePin = buildPinObjectFromModalStop(activeStop);
+    const existingPin = state.pins.find((p) => p.id === candidatePin.id);
+    const inHome = Boolean(existingPin && existingPin.presets.includes('from_home'));
+    const inReturn = Boolean(existingPin && existingPin.presets.includes('going_home'));
+
+    const walkMapUrl =
+      activeStop.lat != null && activeStop.lng != null
+        ? `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(`${activeStop.lat},${activeStop.lng}`)}&travelmode=walking`
+        : null;
+
+    const heroHtml = `
+      <section class="modal-focus-hero">
+        <div class="modal-focus-top">
+          <span class="modal-focus-badge">
+            ${activeStop.isNearest ? escapeHtml(strings.nearestBadge) : `📍 ${escapeHtml(strings.selectedStopLabel)} #${activeStop.seq}`}
+            ${activeStop.dist != null ? ` · ${formatDist(activeStop.dist)} (${activeWalkM}${strings.minUnit})` : ''}
+          </span>
+          ${walkMapUrl
+            ? `<a href="${walkMapUrl}" target="_blank" rel="noopener noreferrer" class="modal-nav-pill">${escapeHtml(strings.navStopBtn)} ↗</a>`
+            : ''}
+        </div>
+
+        <h3 class="modal-focus-stop-name">${escapeHtml(activeName)}</h3>
+
+        <div class="modal-focus-eta-band">
+          <div class="modal-focus-eta-left">
+            ${renderPrimaryEtaBlock(activeEtas, activeLoading)}
+          </div>
+          <div class="modal-focus-eta-right">
+            ${renderSecondaryEtaChips(activeEtas, activeLoading)}
+          </div>
+        </div>
+
+        <div class="modal-focus-actions">
+          <button type="button" class="modal-thumb-btn ${inHome ? 'active' : ''}" data-pin-stop="${escapeHtml(activeStop.key)}" data-pin-preset="from_home">
+            ${escapeHtml(inHome ? strings.pinnedHome : strings.pinHome)}
+          </button>
+          <button type="button" class="modal-thumb-btn ${inReturn ? 'active' : ''}" data-pin-stop="${escapeHtml(activeStop.key)}" data-pin-preset="going_home">
+            ${escapeHtml(inReturn ? strings.pinnedReturn : strings.pinReturn)}
+          </button>
+        </div>
+      </section>
+    `;
+
+    // 2) Clean, Scannable List of All Stops (tap any row to promote into the top Hero!)
+    const listRowsHtml = state.modalStops
+      .map((st) => {
+        const isSelected = st.key === activeStop.key;
+        const stName = state.lang === 'zh' ? st.nameTc : st.nameEn;
+        const stEtas = Array.isArray(state.modalStopsEtas[st.key]) ? state.modalStopsEtas[st.key] : null;
+        const firstEta = stEtas && stEtas[0] ? stEtas[0] : null;
+
+        let rightHtml = `<span class="modal-row-chevron">›</span>`;
+        if (firstEta) {
+          const txt = firstEta.min <= 1 ? (state.lang === 'zh' ? '將到' : 'Due') : `${firstEta.min}${strings.minUnit}`;
+          rightHtml = `<span class="source-badge ${firstEta.isGps ? 'is-gps' : 'is-sched'} tabular-nums">${firstEta.isGps ? '● ' : '◷ '}${escapeHtml(txt)}</span>`;
+        }
 
         return `
-          <div class="modal-stop-item ${st.isNearest ? 'is-nearest' : ''}">
-            <div class="modal-stop-top" style="cursor:pointer;" data-load-modal-stop="${escapeHtml(st.key)}">
-              <div style="min-width:0;flex:1;">
-                ${st.isNearest
-                  ? `<div class="nearest-tag" style="font-size:12px;margin-bottom:2px;">${escapeHtml(strings.nearestBadge)} · ${formatDist(st.dist)} (${escapeHtml(strings.walkApprox(walkM))})</div>`
-                  : ''}
-                <div style="font-size:13.5px;font-weight:700;color:var(--text-primary);">#${st.seq} ${escapeHtml(name)}</div>
-                ${!st.isNearest && st.dist != null
-                  ? `<div style="font-size:12px;color:var(--text-secondary);margin-top:2px;" class="tabular-nums">📍 ${formatDist(st.dist)} · ${escapeHtml(strings.walkApprox(walkM))}</div>`
-                  : ''}
-              </div>
-              ${hasLoadedEta || isLoadingEta
-                ? renderPrimaryEtaBlock(hasLoadedEta ? etasOrState : [], isLoadingEta)
-                : `<button type="button" class="action-btn" data-load-modal-stop="${escapeHtml(st.key)}">${state.lang === 'zh' ? '查到站' : 'Check ETA'}</button>`}
-            </div>
-
-            ${hasLoadedEta ? renderSecondaryEtaChips(etasOrState, false) : ''}
-
-            <div style="display:flex;align-items:center;justify-content:flex-end;gap:6px;">
-              <button type="button" class="action-btn ${inHome ? 'primary' : ''}" data-pin-stop="${escapeHtml(st.key)}" data-pin-preset="from_home">
-                ${escapeHtml(inHome ? strings.pinnedHome : strings.pinHome)}
-              </button>
-              <button type="button" class="action-btn ${inReturn ? 'primary' : ''}" data-pin-stop="${escapeHtml(st.key)}" data-pin-preset="going_home">
-                ${escapeHtml(inReturn ? strings.pinnedReturn : strings.pinReturn)}
-              </button>
-            </div>
-          </div>
+          <button type="button" class="modal-stop-row ${isSelected ? 'is-selected' : ''}" data-load-modal-stop="${escapeHtml(st.key)}">
+            <span class="modal-row-seq tabular-nums">${st.seq}</span>
+            <span class="modal-row-main">
+              <span class="modal-row-name">${escapeHtml(stName)}</span>
+              <span class="modal-row-meta tabular-nums">
+                ${st.dist != null ? formatDist(st.dist) : ''}
+                ${st.isNearest ? ` · <strong class="nearest-tag">${escapeHtml(strings.nearestBadge)}</strong>` : ''}
+              </span>
+            </span>
+            <span class="modal-row-right">${rightHtml}</span>
+          </button>
         `;
       })
       .join('');
+
+    body.innerHTML = `
+      ${heroHtml}
+      <div class="modal-list-heading">${escapeHtml(strings.otherStopsTitle(state.modalStops.length))}</div>
+      <div class="modal-stop-list">${listRowsHtml}</div>
+    `;
   }
 
   // ---- Master Render ----
@@ -2329,6 +2396,12 @@
     refreshWeather();
     loadCloud80mPattern();
     registerServiceWorker();
+
+    // Auto-request phone GPS by default (quietly, falling back to anchor if denied/desktop)
+    requestDeviceGps(false);
+
+    // Pre-warm KMB/CTB/GMB catalogs in background so route & stop selection feels instant
+    setTimeout(() => API.prewarmCatalogs(), 1200);
 
     // 1-second tick for 30s auto-refresh ring & countdown
     setInterval(() => {

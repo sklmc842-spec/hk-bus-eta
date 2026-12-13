@@ -435,6 +435,17 @@ window.HK_DATA = (() => {
     }
   ];
 
+  // Pre-seeded HK Joint KMB + Citybus routes so they are ALWAYS combined instantly (even if CTB catalog is slow)
+  const JOINT_KMB_CTB_ROUTES = new Set([
+    '101', '101X', '102', '102P', '103', '104', '106', '106A', '106P', '107', '107P',
+    '109', '110', '111', '111P', '112', '113', '115', '115P', '116', '117', '118', '118P',
+    '170', '171', '171A', '171P', '182', '182X', '302', '307', '307A', '307P',
+    '601', '601P', '606', '606A', '606X', '619', '619P', '619X', '641', '671', '671X',
+    '680', '680B', '680P', '680X', '681', '681P', '690', '690P', '690S',
+    '904', '905', '905A', '905P', '914', '914P', '914X', '948', '948A', '948B', '948E', '948P', '948X',
+    'N118', 'N121', 'N122', 'N170', 'N171', 'N182', 'N307', 'N619', 'N680', 'N691'
+  ]);
+
   // Default Pinned Stops (GMB 80M is the core Hero; plus nearby Jordan MTR connections)
   // Users can search and pin ANY KMB, Citybus, GMB, or MTR stop in HK!
   const DEFAULT_PINS = [
@@ -604,10 +615,15 @@ window.HK_DATA = (() => {
       unpin: '移除',
       allStopsBtn: '全部車站',
       searchingRoutes: '正在搜尋香港官方路線資料…',
-      searchSummary: (n, q) => `找到 ${n} 條「${q}」相關路線（點擊查看最近車站與實時到站）`,
+      opJoint: '聯營',
+      flipDirBtn: '⇄ 轉方向',
+      selectedStopLabel: '已選車站',
+      otherStopsTitle: (n) => `沿線車站 (${n}) · 點擊切換查看到站`,
+      navStopBtn: '🗺️ 步行導航',
+      searchSummary: (n, q) => `找到 ${n} 個「${q}」方向（直接點選你要去的方向）`,
       exitSearch: '返回儀表板',
-      noSearchResults: '找不到相符路線，可試試 KMB (1A, 8, 203C)、Citybus (A21, E23)、GMB (80M) 或 MTR 站名。',
-      loadingStops: '正在載入路線站點並計算最近車站…',
+      noSearchResults: '找不到相符路線，可試試 KMB (1A, 8, 203C)、聯營 (103, 104, 112)、城巴 (A21) 或 MTR。',
+      loadingStops: '正在定位最近車站與實時班次…',
       dirOutbound: '去程',
       dirInbound: '回程',
       weatherTitle: (station) => `天文台 · ${station}`,
@@ -716,10 +732,15 @@ window.HK_DATA = (() => {
       unpin: 'Remove',
       allStopsBtn: 'All stops',
       searchingRoutes: 'Searching official HK route catalogs…',
-      searchSummary: (n, q) => `${n} route(s) for "${q}" — tap to find nearest stop & live ETA`,
+      opJoint: 'Joint',
+      flipDirBtn: '⇄ Reverse',
+      selectedStopLabel: 'Selected Stop',
+      otherStopsTitle: (n) => `All ${n} Stops · Tap any stop for live ETA`,
+      navStopBtn: '🗺️ Walk Here',
+      searchSummary: (n, q) => `${n} direction(s) for "${q}" — pick your direction directly`,
       exitSearch: 'Back to dashboard',
-      noSearchResults: 'No matching route found. Try KMB (1A, 8, 203C), Citybus (A21, E23), GMB (80M), or an MTR station.',
-      loadingStops: 'Loading stops and locating nearest station…',
+      noSearchResults: 'No matching route found. Try KMB (1A, 8, 203C), Joint (103, 104, 112), Citybus (A21), or MTR.',
+      loadingStops: 'Locating nearest stop & live arrivals…',
       dirOutbound: 'Outbound',
       dirInbound: 'Inbound',
       weatherTitle: (station) => `HKO · ${station}`,
@@ -750,6 +771,7 @@ window.HK_DATA = (() => {
     MTR_STATIONS,
     MTR_STATION_NAME_MAP,
     DESTINATION_HUBS,
+    JOINT_KMB_CTB_ROUTES,
     DEFAULT_PINS,
     getHkoEmoji,
     I18N
