@@ -2,8 +2,9 @@ name: Collect GMB 80M Fleet Pattern
 
 on:
   schedule:
-    # Runs every 10 minutes between 07:00 and 22:50 HKT (UTC 23:00-14:50)
-    - cron: '*/10 23,0-14 * * *'
+    # Runs every 10 minutes between 07:00 and 22:50 HKT (UTC 00:00-14:50 and 23:00-23:50)
+    - cron: '*/10 0-14 * * *'
+    - cron: '*/10 23 * * *'
   workflow_dispatch:
 
 permissions:
