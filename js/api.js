@@ -942,10 +942,26 @@ window.HK_API = (() => {
 
     const comboTask = (async () => {
       if (!comboPlan || !nearest80mOut || nearest80mDist > 550) return null;
-      const [eta80m, etaMtr] = await Promise.all([
+      const [eta80mRaw, etaStop7Raw, etaMtr] = await Promise.all([
         fetchGmbRouteStopEta(2001557, 1, nearest80mOut.stopSeq).catch(() => []),
+        nearest80mOut.stopSeq === 1 ? fetchGmbRouteStopEta(2001557, 1, 7).catch(() => []) : Promise.resolve([]),
         fetchMtrEta(comboPlan.mtrLine, 'JOR', comboPlan.mtrDir).catch(() => [])
       ]);
+      // Prefer real GPS over unfollowed scheduled times for 80M!
+      let eta80m = eta80mRaw.filter((e) => e.isGps);
+      if (eta80m.length === 0 && nearest80mOut.stopSeq === 1) {
+        const retGps = etaStop7Raw.find((e) => e.isGps);
+        if (retGps) {
+          const estMin = retGps.min + 2;
+          const d = new Date(Date.now() + estMin * 60000);
+          eta80m = [{
+            min: estMin,
+            clock: d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false }),
+            isGps: true,
+            isGpsEst: true
+          }];
+        }
+      }
       const gmbRideMin = nearest80mOut.stopSeq === 1 ? 6 : nearest80mOut.stopSeq === 2 ? 5 : 3;
       const walkM = Math.max(1, Math.round(nearest80mDist / 75));
       const catch80m = eta80m.find((e) => e.min >= walkM) || eta80m[0];

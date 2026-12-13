@@ -265,15 +265,20 @@
       ? Math.round(gaps.reduce((a, b) => a + b, 0) / gaps.length)
       : null;
 
-    // 3) Check returning bus ETA to Stop 7 (Parc Palais) and heading-to-Jordan ETA at Stop 4
+    // 3) Check returning bus live GPS ETA to Stop 7 (Parc Palais) — cascade from Stops 7 -> 6 -> 5 -> 4
     const stop7Gps = (etasBySeq[7] || []).find((e) => e.isGps);
     const stop6Gps = (etasBySeq[6] || []).find((e) => e.isGps);
+    const stop5Gps = (etasBySeq[5] || []).find((e) => e.isGps);
     const stop4Gps = (etasBySeq[4] || []).find((e) => e.isGps);
 
     const etaReturnParc = stop7Gps
       ? stop7Gps.min
       : stop6Gps
       ? stop6Gps.min + 2
+      : stop5Gps
+      ? stop5Gps.min + 4
+      : stop4Gps
+      ? stop4Gps.min + 7
       : null;
     // Estimate turnaround departure from Stop 1 Parc Palais (~2 min boarding/turnaround)
     const estNextDepFromParc = etaReturnParc != null ? etaReturnParc + 2 : null;
@@ -604,9 +609,10 @@
       : `<div class="eta-big-row"><span class="eta-big-num tabular-nums">${first.min}</span><span class="eta-big-unit">${escapeHtml(strings.minUnit)}</span></div>`;
 
     const badgeClass = first.isGps ? 'is-gps' : 'is-sched';
+    const badgeLabel = first.isGpsEst ? strings.gpsEstTag : first.isGps ? strings.gpsTag : strings.schedTag;
     const badgeInner = first.isGps
-      ? `<span class="dot-gps pulsing" style="width:6px;height:6px;"></span>${escapeHtml(strings.gpsTag)}`
-      : `<span aria-hidden="true">◷</span>${escapeHtml(strings.schedTag)}`;
+      ? `<span class="dot-gps pulsing" style="width:6px;height:6px;"></span>${escapeHtml(badgeLabel)}`
+      : `<span aria-hidden="true">◷</span>${escapeHtml(badgeLabel)}`;
 
     return `
       <div class="eta-primary">
@@ -804,16 +810,66 @@
     `;
   }
 
+  function formatClockPlusMinutes(addMin) {
+    const d = new Date(Date.now() + addMin * 60000);
+    return d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false });
+  }
+
+  function is80mOutsideOperatingHours() {
+    const h = new Date().getHours();
+    return h < 7 || h >= 22;
+  }
+
+  // Return ONLY real live GPS arrivals for GMB 80M (never fake scheduled timetable entries!)
+  // For Stop #1 (Parc Palais) when TD hides Stop 1 GPS until departure, synthesize a GPS-derived turnaround estimate!
+  function get80mLiveOnlyEtas(stopSeq, analysis) {
+    const raw = state.gmb80mEtas[stopSeq] || [];
+    const gpsOnly = raw.filter((e) => e.isGps);
+    if (gpsOnly.length > 0) return gpsOnly;
+
+    // If viewing Stop 1 (Parc Palais) and a real GPS van is tracked returning on the loop, estimate next departure from it
+    if (stopSeq === 1 && analysis && analysis.estNextDepFromParc != null) {
+      return [
+        {
+          min: analysis.estNextDepFromParc,
+          clock: formatClockPlusMinutes(analysis.estNextDepFromParc),
+          isGps: true,
+          isGpsEst: true,
+          remarkTc: t().gpsEstSubnote(analysis.etaReturnParc, analysis.estNextDepFromParc),
+          remarkEn: t().gpsEstSubnote(analysis.etaReturnParc, analysis.estNextDepFromParc)
+        }
+      ];
+    }
+
+    // Check anti-disappear GPS signal cushion if a live van briefly lost signal (<3 min ago)
+    const cushion = getCushionedGpsForStop(stopSeq);
+    if (cushion) {
+      return [
+        {
+          min: cushion.estMin,
+          clock: cushion.clock,
+          isGps: true,
+          isGpsEst: true,
+          remarkTc: t().cushionDropped(cushion.clock, cushion.estMin),
+          remarkEn: t().cushionDropped(cushion.clock, cushion.estMin)
+        }
+      ];
+    }
+
+    return [];
+  }
+
   function renderGmb80mHero() {
     const mount = document.getElementById('gmb80mHeroMount');
     const strings = t();
     const gmb = DATA.GMB_80M;
     const focusedStop = gmb.stops.find((s) => s.stopSeq === state.gmb80mFocusSeq) || gmb.stops[0];
-    const focusedEtas = state.gmb80mEtas[focusedStop.stopSeq] || [];
+    const analysis = state.gmb80mAnalysis;
+    const focusedEtas = get80mLiveOnlyEtas(focusedStop.stopSeq, analysis);
     const distM = getDistanceTo(focusedStop.lat, focusedStop.lng);
     const walkM = walkMinutes(distM);
-    const analysis = state.gmb80mAnalysis;
     const activeBusTargetSeqs = new Set((analysis && analysis.liveBuses ? analysis.liveBuses : []).map((b) => b.toSeq));
+    const outsideHours = is80mOutsideOperatingHours();
 
     // Find physically nearest stop among stops 1..6
     let nearestSeq = 1;
@@ -834,9 +890,10 @@
         <div class="loop-timeline">
           ${gmb.stops
             .map((st) => {
-              const stEtas = state.gmb80mEtas[st.stopSeq] || [];
+              // Real GPS only on the 7-stop loop (never show unfollowed scheduled times!)
+              const stEtas = get80mLiveOnlyEtas(st.stopSeq, analysis);
               const first = stEtas[0];
-              const hasLiveGps = Boolean(first && first.isGps);
+              const hasLiveGps = Boolean(first && first.isGps && !first.isGpsEst);
               const isBusApproaching = activeBusTargetSeqs.has(st.stopSeq);
               const isFocused = st.stopSeq === focusedStop.stopSeq;
               const isNearest = st.stopSeq === nearestSeq;
@@ -847,19 +904,16 @@
               if (state.gmb80mLoading) {
                 etaSummaryHtml = `<div class="skeleton" style="width:62px;height:20px;"></div>`;
               } else if (!stEtas.length) {
-                const stCushion = getCushionedGpsForStop(st.stopSeq);
-                etaSummaryHtml = stCushion
-                  ? `<span class="source-badge is-warn tabular-nums">⚠ ~${stCushion.estMin}${strings.minUnit}</span>`
-                  : `<span class="stop-meta-line">—</span>`;
+                etaSummaryHtml = `<span class="stop-meta-line">—</span>`;
               } else {
                 etaSummaryHtml = stEtas
                   .slice(0, 2)
                   .map((e, i) => {
-                    const txt = e.min <= 1 ? (state.lang === 'zh' ? '將到' : 'Due') : `${e.min}${strings.minUnit}`;
+                    const txt = e.min <= 1 ? (state.lang === 'zh' ? '將到' : 'Due') : `${e.isGpsEst ? '~' : ''}${e.min}${strings.minUnit}`;
                     if (i === 0) {
                       return `
-                        <span class="source-badge ${e.isGps ? 'is-gps' : 'is-sched'} tabular-nums">
-                          ${e.isGps ? '<span class="dot-gps" style="width:6px;height:6px;box-shadow:none;"></span>' : '◷'}
+                        <span class="source-badge is-gps tabular-nums">
+                          <span class="dot-gps" style="width:6px;height:6px;box-shadow:none;"></span>
                           ${escapeHtml(txt)}
                         </span>
                       `;
@@ -924,7 +978,9 @@
               ${distM != null ? `📍 ${formatDist(distM)} · ${escapeHtml(strings.walkApprox(walkM))}` : ''}
             </div>
           </div>
-          ${renderPrimaryEtaBlock(focusedEtas, state.gmb80mLoading)}
+          ${!state.gmb80mLoading && focusedEtas.length === 0
+            ? `<div class="eta-primary"><span class="eta-big-unit" style="text-align:right;">${escapeHtml(outsideHours ? strings.outsideHours80m : strings.noLiveGps80m)}</span></div>`
+            : renderPrimaryEtaBlock(focusedEtas, state.gmb80mLoading)}
         </div>
 
         <div class="hero-next-chips">
@@ -968,7 +1024,7 @@
         stopName: state.lang === 'zh' ? gmbStop.shortTc : gmbStop.shortEn,
         dest: state.lang === 'zh' ? gmbStop.destTc : gmbStop.destEn,
         dist: getDistanceTo(gmbStop.lat, gmbStop.lng),
-        etas: state.gmb80mEtas[gmbStop.stopSeq] || []
+        etas: get80mLiveOnlyEtas(gmbStop.stopSeq, state.gmb80mAnalysis)
       },
       ...visiblePins.map((p) => {
         const lineObj = p.operator === 'MTR' ? DATA.MTR_LINES[p.line] : null;
