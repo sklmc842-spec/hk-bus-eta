@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="zh-Hant" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#059669" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="HK ETA" />
+  <meta name="description" content="Personal Hong Kong Real-Time Bus, Minibus (GMB 80M) & MTR ETA PWA." />
+  <title>HK ETA · 香港實時到站</title>
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="./icon.svg" />
+  <link rel="apple-touch-icon" href="./icon.svg" />
+  <link rel="stylesheet" href="./css/styles.css" />
+</head>
+<body>
+  <!-- Atmospheric ambient background glow -->
+  <div class="ambient-bg" aria-hidden="true"></div>
+
+  <div class="app-shell">
+    <!-- Frosted Sticky Header -->
+    <header class="app-header">
+      <div class="header-top">
+        <div class="brand-group">
+          <div class="brand-mark" aria-hidden="true">
+            <span class="brand-mark-code">80M</span>
+            <span class="brand-mark-stripe"></span>
+          </div>
+          <div class="brand-copy">
+            <h1 id="appTitle" class="brand-title">香港實時到站</h1>
+            <div class="brand-meta">
+              <span id="liveIndicator" class="live-status-dot"></span>
+              <span id="lastUpdatedText" class="tabular-nums">載入實時數據…</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="header-actions">
+          <!-- Compact HKO Weather Pill -->
+          <button id="weatherPillBtn" type="button" class="pill-btn weather-pill" aria-expanded="false" aria-controls="weatherDrawer">
+            <span id="weatherIcon" class="weather-emoji" aria-hidden="true">⛅</span>
+            <span id="weatherTemp" class="tabular-nums">--°</span>
+          </button>
+
+          <!-- Theme Toggle -->
+          <button id="themeToggleBtn" type="button" class="icon-btn" aria-label="Toggle theme" title="Toggle theme">
+            <svg id="themeIconSun" class="icon-svg hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="4"></circle>
+              <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+            </svg>
+            <svg id="themeIconMoon" class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+            </svg>
+          </button>
+
+          <!-- Bilingual Toggle -->
+          <button id="langToggleBtn" type="button" class="pill-btn lang-btn">EN</button>
+
+          <!-- Manual Refresh with Animated 30s SVG Progress Ring -->
+          <button id="refreshBtn" type="button" class="refresh-ring-btn" aria-label="Refresh ETAs" title="Refresh now">
+            <svg class="refresh-ring-svg" viewBox="0 0 36 36" aria-hidden="true">
+              <circle class="ring-track" cx="18" cy="18" r="15.5"></circle>
+              <circle id="refreshRingProgress" class="ring-progress" cx="18" cy="18" r="15.5"></circle>
+            </svg>
+            <svg id="refreshSpinner" class="refresh-icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 12a9 9 0 1 1-2.64-6.36"></path>
+              <polyline points="21 3 21 9 15 9"></polyline>
+            </svg>
+          </button>
+        </div>
+      </div>
+
+      <!-- Expandable HKO Weather Details Drawer -->
+      <div id="weatherDrawer" class="weather-drawer hidden">
+        <div class="weather-drawer-head">
+          <span id="weatherStationName" class="weather-station">天文台實時天氣</span>
+          <span id="weatherWarningPill" class="weather-warn-pill">無警告</span>
+        </div>
+        <div id="weatherDetailsRow" class="weather-metrics tabular-nums"></div>
+      </div>
+
+      <!-- Route Search Bar (Enter Bus No. -> Nearest Stop + Live ETA) -->
+      <div class="search-wrap">
+        <div class="search-box">
+          <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="11" cy="11" r="8"></circle>
+            <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+          </svg>
+          <input
+            id="routeSearchInput"
+            type="search"
+            autocomplete="off"
+            spellcheck="false"
+            class="search-input"
+            placeholder="輸入路線找最近車站 (如 80M, 1A, 8, A21, 佐敦)…"
+          />
+          <button id="clearSearchBtn" type="button" class="search-clear-btn hidden" aria-label="Clear search">✕</button>
+          <button id="gpsLocateBtn" type="button" class="gps-inline-btn" title="Use phone GPS">
+            <svg class="gps-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polygon points="3 11 22 2 13 21 11 13 3 11"></polygon>
+            </svg>
+            <span id="gpsBtnLabel">定位</span>
+          </button>
+        </div>
+
+        <!-- Quick Route Chips -->
+        <div class="quick-chips" id="quickChipsRow">
+          <span id="quickChipsLabel" class="quick-chips-label">快搜</span>
+          <button type="button" class="chip-btn" data-search="80M">80M</button>
+          <button type="button" class="chip-btn" data-search="1A">1A</button>
+          <button type="button" class="chip-btn" data-search="8">8</button>
+          <button type="button" class="chip-btn" data-search="203C">203C</button>
+          <button type="button" class="chip-btn" data-search="A21">A21</button>
+          <button type="button" class="chip-btn" data-search="JOR">MTR 佐敦</button>
+        </div>
+      </div>
+
+      <!-- Preset Tabs -->
+      <nav id="presetTabs" class="preset-tabs" role="tablist" aria-label="Transit Presets"></nav>
+    </header>
+
+    <!-- Main Scroll Area -->
+    <main class="app-main">
+      <!-- Live Search Results View -->
+      <section id="searchSection" class="section-stack hidden" aria-live="polite">
+        <div class="section-header-row">
+          <div id="searchStatusText" class="section-title-sm"></div>
+          <button id="exitSearchBtn" type="button" class="text-link-btn"></button>
+        </div>
+        <div id="searchResultsContainer" class="cards-stack"></div>
+      </section>
+
+      <!-- Main Dashboard View -->
+      <section id="dashboardSection" class="section-stack">
+        <!-- GPS Status / Anchor Bar (shown in Nearby tab or when GPS fallback active) -->
+        <div id="gpsContextBar" class="gps-bar hidden"></div>
+
+        <!-- Core GMB 80M Hero Spotlight Card -->
+        <div id="gmb80mHeroMount"></div>
+
+        <!-- Smart "Best Catch Now" Recommendation Banner -->
+        <div id="smartCatchMount"></div>
+
+        <!-- Live vs Scheduled Legend & Count -->
+        <div class="legend-bar">
+          <div class="legend-items">
+            <span class="legend-item">
+              <span class="dot-gps"></span>
+              <span id="legendGpsLabel">GPS 實時定位</span>
+            </span>
+            <span class="legend-item">
+              <span class="icon-sched" aria-hidden="true">◷</span>
+              <span id="legendSchedLabel">預定班次</span>
+            </span>
+          </div>
+          <span id="cardsCountLabel" class="legend-count tabular-nums"></span>
+        </div>
+
+        <!-- Saved / Nearby Transit Cards -->
+        <div id="etaCardsMount" class="cards-stack"></div>
+      </section>
+    </main>
+
+    <!-- Footer -->
+    <footer class="app-footer">
+      <span id="footerApiCredit">官方開放數據：GMB · KMB · Citybus · MTR · HKO</span>
+      <button id="manageDataBtn" type="button" class="footer-link-btn">重置預設</button>
+    </footer>
+  </div>
+
+  <!-- Route Stops & Nearest-Stop Picker Modal Sheet -->
+  <div id="routeModalBackdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="routeModalTitle">
+    <div class="modal-sheet">
+      <div class="modal-handle" aria-hidden="true"></div>
+      <div class="modal-header">
+        <div class="modal-title-group">
+          <span id="routeModalBadge" class="op-badge"></span>
+          <div class="modal-title-text">
+            <h2 id="routeModalTitle" class="modal-title"></h2>
+            <p id="routeModalSubtitle" class="modal-subtitle"></p>
+          </div>
+        </div>
+        <button id="closeModalBtn" type="button" class="icon-btn" aria-label="Close">✕</button>
+      </div>
+      <div id="routeModalDirSwitch" class="modal-dir-bar hidden"></div>
+      <div id="routeModalBody" class="modal-body"></div>
+    </div>
+  </div>
+
+  <!-- Toast Feedback -->
+  <div id="toastEl" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <script src="./js/data.js"></script>
+  <script src="./js/api.js"></script>
+  <script src="./js/app.js"></script>
+</body>
+</html>

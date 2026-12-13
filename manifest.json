@@ -1,0 +1,18 @@
+{
+  "name": "HK ETA · 香港實時到站",
+  "short_name": "HK ETA",
+  "description": "Fast, bilingual Hong Kong real-time GMB, KMB, Citybus & MTR ETA PWA with GMB 80M loop tracker and nearest-stop search.",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0b111b",
+  "theme_color": "#059669",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
