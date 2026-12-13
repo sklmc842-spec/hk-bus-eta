@@ -1558,6 +1558,39 @@
         const sub = state.lang === 'zh' ? item.subtitleTc : item.subtitleEn;
         const badgeStyle = item.color ? `background:${item.color};color:#fff;` : '';
         const distM = item.lat != null ? getDistanceTo(item.lat, item.lng) : null;
+        const hasDirButtons = Array.isArray(item.dirOptions) && item.dirOptions.length > 0;
+
+        if (hasDirButtons) {
+          return `
+            <article class="eta-card search-route-card">
+              <div class="eta-card-top" style="align-items:center;">
+                <div class="eta-card-left" style="align-items:center;">
+                  <div class="op-badge-col">
+                    <span class="op-badge op-${escapeHtml(item.operator)}" style="${badgeStyle}">${escapeHtml(item.route)}</span>
+                    <span class="op-tag-text">${escapeHtml(getOperatorLabel(item.operator))}</span>
+                  </div>
+                  <div class="stop-copy">
+                    <div class="stop-name">${escapeHtml(title)}</div>
+                    <div class="stop-dest">${escapeHtml(sub)}</div>
+                  </div>
+                </div>
+              </div>
+              <div class="search-dir-buttons">
+                ${item.dirOptions
+                  .map(
+                    (d) => `
+                    <button type="button" class="search-dir-btn" data-open-search-idx="${idx}" data-open-bound="${escapeHtml(d.bound)}">
+                      <span class="search-dir-label">${escapeHtml(state.lang === 'zh' ? d.labelTc : d.labelEn)}</span>
+                      <span class="search-dir-arrow" aria-hidden="true">›</span>
+                    </button>
+                  `
+                  )
+                  .join('')}
+              </div>
+            </article>
+          `;
+        }
+
         return `
           <article class="eta-card" style="cursor:pointer;" data-open-search-idx="${idx}">
             <div class="eta-card-top" style="align-items:center;">
@@ -2107,7 +2140,7 @@
     document.getElementById('quickChipsLabel').textContent = strings.quickChipsLabel;
     document.getElementById('legendGpsLabel').textContent = strings.legendGps;
     document.getElementById('legendSchedLabel').textContent = strings.legendSched;
-    document.getElementById('footerApiCredit').textContent = strings.footerCredit;
+    document.getElementById('footerApiCredit').textContent = `${strings.footerCredit} · v9`;
     document.getElementById('manageDataBtn').textContent = strings.resetBtn;
 
     updateHeaderMeta();
@@ -2381,12 +2414,15 @@
         return;
       }
 
-      // Open search result in modal
+      // Open search result in modal (directly on the direction button tapped!)
       const searchCard = e.target.closest('[data-open-search-idx]');
       if (searchCard) {
         const idx = Number(searchCard.dataset.openSearchIdx);
         const item = state.searchResults[idx];
-        if (item) openRouteModal(item);
+        if (item) {
+          const chosenBound = searchCard.dataset.openBound || item.initialBound || null;
+          openRouteModal({ ...item, initialBound: chosenBound });
+        }
         return;
       }
 
@@ -2433,10 +2469,19 @@
     });
   }
 
-  // ---- Service Worker Registration ----
+  // ---- Service Worker Registration (auto-reload cleanly when new version activates) ----
   function registerServiceWorker() {
     if ('serviceWorker' in navigator && /^https?:/.test(window.location.protocol)) {
-      navigator.serviceWorker.register('./sw.js').catch(() => {});
+      let reloaded = false;
+      navigator.serviceWorker.addEventListener('controllerchange', () => {
+        if (!reloaded) {
+          reloaded = true;
+          window.location.reload();
+        }
+      });
+      navigator.serviceWorker.register('./sw.js').then((reg) => {
+        reg.update().catch(() => {});
+      }).catch(() => {});
     }
   }
 

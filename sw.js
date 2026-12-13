@@ -1,13 +1,13 @@
-const CACHE_NAME = 'hk-eta-pwa-v8';
+const CACHE_NAME = 'hk-eta-pwa-v9';
 const APP_SHELL = [
   './',
   './index.html',
   './manifest.json',
   './icon.svg',
-  './css/styles.css',
-  './js/data.js',
-  './js/api.js',
-  './js/app.js'
+  './css/styles.css?v=9',
+  './js/data.js?v=9',
+  './js/api.js?v=9',
+  './js/app.js?v=9'
 ];
 
 self.addEventListener('install', (event) => {
@@ -29,7 +29,7 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
 
-  // Never cache live ETA / weather API calls or dynamic cloud pattern JSON
+  // Never intercept live ETA / weather API calls or dynamic cloud pattern JSON
   const isLiveApi =
     url.hostname.includes('etagmb.gov.hk') ||
     url.hostname.includes('etabus.gov.hk') ||
@@ -41,19 +41,17 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Stale-while-revalidate for local app shell files
+  // Network-first for app shell so iPhone PWA always receives updates immediately,
+  // with seamless offline fallback to cache when signal is lost.
   event.respondWith(
-    caches.match(event.request).then((cached) => {
-      const networkFetch = fetch(event.request)
-        .then((res) => {
-          if (res && res.status === 200) {
-            const copy = res.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
-          }
-          return res;
-        })
-        .catch(() => cached);
-      return cached || networkFetch;
-    })
+    fetch(event.request)
+      .then((res) => {
+        if (res && res.status === 200) {
+          const copy = res.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
+        }
+        return res;
+      })
+      .catch(() => caches.match(event.request))
   );
 });

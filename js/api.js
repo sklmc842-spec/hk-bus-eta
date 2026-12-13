@@ -746,34 +746,46 @@ window.HK_API = (() => {
         const isJoint = ctbMap.has(ru) || knownJoint.has(ru);
         if (isJoint) handledJointRoutes.add(ru);
         const op = isJoint ? 'JOINT' : 'KMB';
-        const opLabelTc = isJoint ? '九巴/城巴聯營' : '九巴';
-        const opLabelEn = isJoint ? 'KMB + Citybus Joint' : 'KMB';
+        const opLabelTc = isJoint ? '九巴 + 城巴聯營（合併最快班次）' : '九巴 KMB';
+        const opLabelEn = isJoint ? 'KMB + Citybus Joint (Combined ETA)' : 'KMB';
 
-        // Emit each direction directly in search results so user chooses direction FIRST in 1 tap!
+        // ONE unified card per route with direct 1-tap direction buttons!
         const dirKeys = ['O', 'I'].filter((k) => r.directions && r.directions[k]);
-        dirKeys.forEach((boundKey, idx) => {
+        const dirOptions = dirKeys.map((boundKey) => {
           const d = r.directions[boundKey];
-          busMatches.push({
-            operator: op,
-            isJoint,
-            route: r.route,
-            serviceType: r.serviceType,
-            directions: r.directions,
-            initialBound: boundKey,
-            titleTc: `往 ${d.destTc}`,
-            titleEn: `To ${d.destEn}`,
-            subtitleTc: `${opLabelTc} · 由 ${d.origTc} 開出`,
-            subtitleEn: `${opLabelEn} · From ${d.origEn}`,
-            score: (ru === q ? (isJoint ? 125 : 115) : 75) - idx * 0.5
-          });
+          return {
+            bound: boundKey,
+            labelTc: `往 ${d.destTc}`,
+            labelEn: `To ${d.destEn}`
+          };
+        });
+        const firstDir = r.directions[dirKeys[0]];
+        busMatches.push({
+          operator: op,
+          isJoint,
+          route: r.route,
+          serviceType: r.serviceType,
+          directions: r.directions,
+          dirOptions,
+          titleTc: firstDir ? `${firstDir.origTc} ↔ ${firstDir.destTc}` : r.route,
+          titleEn: firstDir ? `${firstDir.origEn} ↔ ${firstDir.destEn}` : r.route,
+          subtitleTc: opLabelTc,
+          subtitleEn: opLabelEn,
+          score: ru === q ? (isJoint ? 130 : 120) : 75
         });
       }
     });
 
-    // Remaining CTB-only routes (also split directly into Outbound & Inbound!)
+    // Remaining CTB-only routes (also ONE card per route with direct 1-tap direction buttons!)
     (ctbList || []).forEach((r) => {
       const ru = r.route.toUpperCase();
       if ((ru === q || ru.startsWith(q)) && !handledJointRoutes.has(ru)) {
+        const dirOptions = [
+          { bound: 'O', labelTc: `往 ${r.destTc}`, labelEn: `To ${r.destEn}` }
+        ];
+        if (r.origTc && r.origTc !== r.destTc) {
+          dirOptions.push({ bound: 'I', labelTc: `往 ${r.origTc}`, labelEn: `To ${r.origEn}` });
+        }
         busMatches.push({
           operator: 'CTB',
           route: r.route,
@@ -781,29 +793,13 @@ window.HK_API = (() => {
           origEn: r.origEn,
           destTc: r.destTc,
           destEn: r.destEn,
-          initialBound: 'O',
-          titleTc: `往 ${r.destTc}`,
-          titleEn: `To ${r.destEn}`,
-          subtitleTc: `城巴 · 由 ${r.origTc} 開出`,
-          subtitleEn: `Citybus · From ${r.origEn}`,
-          score: ru === q ? 112 : 72
+          dirOptions,
+          titleTc: `${r.origTc} ↔ ${r.destTc}`,
+          titleEn: `${r.origEn} ↔ ${r.destEn}`,
+          subtitleTc: '城巴 Citybus',
+          subtitleEn: 'Citybus',
+          score: ru === q ? 115 : 72
         });
-        if (r.origTc && r.origTc !== r.destTc) {
-          busMatches.push({
-            operator: 'CTB',
-            route: r.route,
-            origTc: r.origTc,
-            origEn: r.origEn,
-            destTc: r.destTc,
-            destEn: r.destEn,
-            initialBound: 'I',
-            titleTc: `往 ${r.origTc}`,
-            titleEn: `To ${r.origEn}`,
-            subtitleTc: `城巴 · 由 ${r.destTc} 開出`,
-            subtitleEn: `Citybus · From ${r.destEn}`,
-            score: (ru === q ? 112 : 72) - 0.5
-          });
-        }
       }
     });
 
