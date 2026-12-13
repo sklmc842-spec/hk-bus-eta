@@ -298,6 +298,143 @@ window.HK_DATA = (() => {
     RAC: { tc: '馬場', en: 'Racecourse' }
   });
 
+  // Destination Hubs for zero-Google-Maps "Go To / 去邊度" Direct Route Finder
+  // Featured quick buttons first: Whampoa, TST, Central, Kowloon Tong + bonus popular HK hubs
+  const DESTINATION_HUBS = [
+    {
+      id: 'whampoa',
+      featured: true,
+      nameTc: '黃埔',
+      nameEn: 'Whampoa',
+      lat: 22.3051,
+      lng: 114.1897,
+      radiusM: 850,
+      keywords: ['黃埔', 'WHAMPOA', '紅磡', 'HUNG HOM'],
+      kmbCandidates: ['8A', '8P', '30X', '2E', '6C', '6F', '115', '212', '8', '12A', '14', '215X'],
+      ctbCandidates: ['E23', 'E23A', 'A22'],
+      mtrTargets: [
+        { line: 'KTL', targetSta: 'WHA', seqOrder: ['WHA', 'HOM', 'YMT', 'MOK', 'PRE', 'KOT', 'KWT', 'TIK'], towardTargetDir: 'DOWN' }
+      ],
+      tipTc: '由君頤峰可步行往何文田站搭觀塘綫 (1個站直達黃埔)，或到佐敦道/彌敦道搭 30X / 8A',
+      tipEn: 'From Parc Palais: walk to Ho Man Tin MTR (1 stop to Whampoa) or take KMB 30X / 8A via Jordan'
+    },
+    {
+      id: 'tst',
+      featured: true,
+      nameTc: '尖沙咀',
+      nameEn: 'TST',
+      lat: 22.2976,
+      lng: 114.1722,
+      radiusM: 850,
+      keywords: ['尖沙咀', 'TSIM SHA TSUI', 'TST', '尖東', 'STAR FERRY', '碼頭', '麼地道'],
+      kmbCandidates: ['203C', '1A', '2', '6', '7', '8', '9', '1', '2C', '8A', '234X', '281A'],
+      ctbCandidates: ['A21', '973'],
+      mtrTargets: [
+        { line: 'TWL', targetSta: 'TST', seqOrder: ['CEN', 'ADM', 'TST', 'JOR', 'YMT', 'MOK', 'PRE', 'SSP', 'CSW', 'LCK', 'MEF', 'TSW'], towardTargetDir: 'AUTO' },
+        { line: 'TML', targetSta: 'ETS', seqOrder: ['TUM', 'AUS', 'ETS', 'HUH', 'HOM', 'TKW', 'SUW', 'KAT', 'DIH', 'TAW', 'WKS'], towardTargetDir: 'AUTO' }
+      ],
+      tipTc: '衛理道/伊院門口有九巴 203C 直達尖東；或搭 80M 到佐敦轉荃灣綫 (1個站到尖沙咀)',
+      tipEn: 'KMB 203C stops right on Wylie Rd / QEH to East TST; or GMB 80M to Jordan + 1 MTR stop'
+    },
+    {
+      id: 'central',
+      featured: true,
+      nameTc: '中環',
+      nameEn: 'Central',
+      lat: 22.2819,
+      lng: 114.1581,
+      radiusM: 950,
+      keywords: ['中環', 'CENTRAL', '金鐘', 'ADMIRALTY', '港澳碼頭', '中環碼頭', '蒲飛路'],
+      kmbCandidates: ['103', '104', '112', '102', '118', '101', '111', '905'],
+      ctbCandidates: ['103', '970', '970X', '971', '973', '104', '112'],
+      mtrTargets: [
+        { line: 'TWL', targetSta: 'CEN', seqOrder: ['CEN', 'ADM', 'TST', 'JOR', 'YMT', 'MOK', 'PRE', 'SSP', 'CSW', 'LCK', 'MEF', 'TSW'], towardTargetDir: 'DOWN' },
+        { line: 'ISL', targetSta: 'CEN', seqOrder: ['KET', 'SHW', 'CEN', 'ADM', 'WAC', 'CAB', 'NOP', 'TAK', 'CHW'], towardTargetDir: 'AUTO' }
+      ],
+      tipTc: '君頤峰/伊院外衛理道有 103 號直達灣仔、金鐘及中環；或佐敦站荃灣綫 3 個站直達中環',
+      tipEn: 'Route 103 stops right on Wylie Rd (direct to Wan Chai/Admiralty/Central), or MTR Jordan → Central (3 stops)'
+    },
+    {
+      id: 'kowloon_tong',
+      featured: true,
+      nameTc: '九龍塘',
+      nameEn: 'Kowloon Tong',
+      lat: 22.3369,
+      lng: 114.1761,
+      radiusM: 900,
+      keywords: ['九龍塘', 'KOWLOON TONG', '又一城', 'FESTIVAL WALK', '又一村', '大坑東', '浸會'],
+      kmbCandidates: ['203C', '103', '7', '208', '81C', '270A', '271', '281A'],
+      ctbCandidates: [],
+      mtrTargets: [
+        { line: 'KTL', targetSta: 'KOT', seqOrder: ['WHA', 'HOM', 'YMT', 'MOK', 'PRE', 'KOT', 'KWT', 'TIK'], towardTargetDir: 'AUTO' },
+        { line: 'EAL', targetSta: 'KOT', seqOrder: ['ADM', 'EXC', 'HUH', 'MKK', 'KOT', 'SHT'], towardTargetDir: 'AUTO' }
+      ],
+      tipTc: '伊院/衛理道有九巴 203C 直達又一城及九龍塘，103 往竹園亦途經九龍塘',
+      tipEn: 'KMB 203C on Wylie Rd / QEH goes direct to Festival Walk / Kowloon Tong; 103 northbound also serves Kowloon Tong'
+    },
+    // Bonus searchable HK hubs (accessible by typing in Go To search)
+    {
+      id: 'mong_kok',
+      featured: false,
+      nameTc: '旺角',
+      nameEn: 'Mong Kok',
+      lat: 22.3193,
+      lng: 114.1694,
+      radiusM: 800,
+      keywords: ['旺角', 'MONG KOK', 'MK', '朗豪坊'],
+      kmbCandidates: ['1A', '2', '6', '7', '9', '1', '81', '203C', '270A'],
+      ctbCandidates: ['A21', '970', '970X'],
+      mtrTargets: [
+        { line: 'TWL', targetSta: 'MOK', seqOrder: ['CEN', 'ADM', 'TST', 'JOR', 'YMT', 'MOK', 'PRE', 'SSP', 'CSW', 'LCK', 'MEF', 'TSW'], towardTargetDir: 'AUTO' }
+      ]
+    },
+    {
+      id: 'causeway_bay',
+      featured: false,
+      nameTc: '銅鑼灣',
+      nameEn: 'Causeway Bay',
+      lat: 22.2803,
+      lng: 114.1852,
+      radiusM: 850,
+      keywords: ['銅鑼灣', 'CAUSEWAY BAY', 'CWB', '時代廣場', '崇光'],
+      kmbCandidates: ['103', '102', '112', '116', '108', '170'],
+      ctbCandidates: ['103', '102', '112', '116'],
+      mtrTargets: [
+        { line: 'ISL', targetSta: 'CAB', seqOrder: ['KET', 'SHW', 'CEN', 'ADM', 'WAC', 'CAB', 'NOP', 'TAK', 'CHW'], towardTargetDir: 'AUTO' }
+      ]
+    },
+    {
+      id: 'airport',
+      featured: false,
+      nameTc: '機場',
+      nameEn: 'Airport',
+      lat: 22.3159,
+      lng: 113.9367,
+      radiusM: 2500,
+      keywords: ['機場', 'AIRPORT', 'HKG', '博覽館'],
+      kmbCandidates: [],
+      ctbCandidates: ['A21', 'A22', 'E23', 'E23A', 'A20'],
+      mtrTargets: [
+        { line: 'AEL', targetSta: 'KOW', seqOrder: ['HOK', 'KOW', 'AIR'], towardTargetDir: 'UP' }
+      ]
+    },
+    {
+      id: 'hung_hom',
+      featured: false,
+      nameTc: '紅磡',
+      nameEn: 'Hung Hom',
+      lat: 22.3029,
+      lng: 114.1816,
+      radiusM: 850,
+      keywords: ['紅磡', 'HUNG HOM', '紅館'],
+      kmbCandidates: ['8', '8A', '11K', '11X', '21', '260X', '268B', '269B'],
+      ctbCandidates: ['A21', 'E23'],
+      mtrTargets: [
+        { line: 'TML', targetSta: 'HUH', seqOrder: ['TUM', 'AUS', 'ETS', 'HUH', 'HOM', 'TKW', 'SUW', 'KAT', 'DIH', 'TAW', 'WKS'], towardTargetDir: 'AUTO' }
+      ]
+    }
+  ];
+
   // Default Pinned Stops (GMB 80M is the core Hero; plus nearby Jordan MTR connections)
   // Users can search and pin ANY KMB, Citybus, GMB, or MTR stop in HK!
   const DEFAULT_PINS = [
@@ -393,9 +530,19 @@ window.HK_DATA = (() => {
       tabs: [
         { id: 'from_home', label: '出門' },
         { id: 'going_home', label: '返屋企' },
+        { id: 'go_to', label: '🧭 去邊度' },
         { id: 'nearby', label: '附近 GPS' },
         { id: 'saved', label: '全部收藏' }
       ],
+      goToTitle: '去邊度？直達巴士 / 港鐵建議',
+      goToSubtitle: '自動按你現時位置配對最近上車站 + 實時班次（無需 Google Maps）',
+      goToSearchPlaceholder: '輸入目的地 (如 黃埔, 尖沙咀, 中環, 九龍塘, 旺角, 機場)…',
+      goToLoading: (dest) => `正在搜尋前往「${dest}」的最近直達路線與實時到站…`,
+      goToFound: (n, dest) => `找到 ${n} 個前往「${dest}」的直達選擇（按最快上車排序）`,
+      goToEmpty: (dest) => `附近 1.5km 暫未找到直達「${dest}」的路線，可改搭 80M 到佐敦站轉乘港鐵。`,
+      goToFastest: '⚡ 最快選擇',
+      goToDropoffHint: (stop) => `落車站：${stop}`,
+      goToWalkBoard: (walkM, distStr) => `步行約 ${walkM} 分 (${distStr}) 上車`,
       heroFocusOut: '出門 · 君頤峰 → 佐敦',
       heroFocusIn: '返屋企 · 佐敦 → 君頤峰',
       heroAllStopsTitle: (n) => `循環線全部 ${n} 站實時到站`,
@@ -481,9 +628,19 @@ window.HK_DATA = (() => {
       tabs: [
         { id: 'from_home', label: 'From Home' },
         { id: 'going_home', label: 'Going Home' },
+        { id: 'go_to', label: '🧭 Go To' },
         { id: 'nearby', label: 'Nearby GPS' },
         { id: 'saved', label: 'All Saved' }
       ],
+      goToTitle: 'Where To? Direct Bus & MTR Finder',
+      goToSubtitle: 'Matches nearest boarding stop + live ETA from your GPS (no Google Maps API)',
+      goToSearchPlaceholder: 'Type destination (Whampoa, TST, Central, Kowloon Tong, Airport)…',
+      goToLoading: (dest) => `Finding direct routes & live ETAs to ${dest}…`,
+      goToFound: (n, dest) => `${n} direct option(s) to ${dest}, ranked by fastest catch`,
+      goToEmpty: (dest) => `No direct route found within 1.5km to ${dest}. Try GMB 80M to Jordan Stn + MTR.`,
+      goToFastest: '⚡ Fastest Now',
+      goToDropoffHint: (stop) => `Alight near: ${stop}`,
+      goToWalkBoard: (walkM, distStr) => `~${walkM}m walk (${distStr}) to board`,
       heroFocusOut: 'Leave · Parc Palais → Jordan',
       heroFocusIn: 'Return · Jordan → Parc Palais',
       heroAllStopsTitle: (n) => `All ${n} Circular Loop Stops · Live`,
@@ -564,6 +721,7 @@ window.HK_DATA = (() => {
     MTR_LINES,
     MTR_STATIONS,
     MTR_STATION_NAME_MAP,
+    DESTINATION_HUBS,
     DEFAULT_PINS,
     getHkoEmoji,
     I18N

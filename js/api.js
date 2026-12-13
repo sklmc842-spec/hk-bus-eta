@@ -625,6 +625,301 @@ window.HK_API = (() => {
       .slice(0, 24);
   }
 
+  // ---- 8. Zero-API Destination Direct Route Finder (Whampoa, TST, Central, Kowloon Tong & more) ----
+  async function findDirectRoutesToDestination(hubOrQuery, userCoords) {
+    const hubs = window.HK_DATA.DESTINATION_HUBS || [];
+    let hub = null;
+
+    if (typeof hubOrQuery === 'object' && hubOrQuery !== null) {
+      hub = hubOrQuery;
+    } else {
+      const q = String(hubOrQuery || '').trim().toUpperCase();
+      if (!q) return { hub: null, options: [] };
+      hub = hubs.find((h) =>
+        h.id.toUpperCase() === q ||
+        h.nameTc.toUpperCase().includes(q) ||
+        h.nameEn.toUpperCase().includes(q) ||
+        h.keywords.some((kw) => kw.toUpperCase().includes(q) || q.includes(kw.toUpperCase()))
+      );
+      if (!hub) {
+        // Synthesize a dynamic keyword hub for arbitrary HK place names (e.g. 觀塘, 沙田, 太子)
+        const matchedMtr = window.HK_DATA.MTR_STATIONS.find((s) =>
+          s.nameTc.toUpperCase().includes(q) || s.nameEn.toUpperCase().includes(q)
+        );
+        hub = {
+          id: `custom-${q}`,
+          nameTc: String(hubOrQuery).trim(),
+          nameEn: String(hubOrQuery).trim(),
+          lat: matchedMtr ? matchedMtr.lat : null,
+          lng: matchedMtr ? matchedMtr.lng : null,
+          radiusM: 900,
+          keywords: [q],
+          kmbCandidates: [],
+          ctbCandidates: [],
+          mtrTargets: matchedMtr
+            ? [{ line: matchedMtr.line, targetSta: matchedMtr.sta, seqOrder: null, towardTargetDir: 'AUTO' }]
+            : []
+        };
+      }
+    }
+
+    const options = [];
+    const MAX_WALK_M = 1500;
+
+    // 1) Direct MTR options from nearest station on matching lines
+    const mtrTasks = (hub.mtrTargets || []).map(async (mt) => {
+      const lineObj = window.HK_DATA.MTR_LINES[mt.line];
+      if (!lineObj) return null;
+      const lineStations = window.HK_DATA.MTR_STATIONS.filter((s) => s.line === mt.line && s.sta !== mt.targetSta);
+      if (!lineStations.length) return null;
+
+      let bestSt = null;
+      let bestDist = Infinity;
+      lineStations.forEach((s) => {
+        const d = distanceMeters(userCoords.lat, userCoords.lng, s.lat, s.lng);
+        if (d != null && d < bestDist) {
+          bestDist = d;
+          bestSt = s;
+        }
+      });
+
+      if (!bestSt || bestDist > MAX_WALK_M) return null;
+
+      // Determine exact UP vs DOWN direction along seqOrder
+      let dir = mt.towardTargetDir;
+      if (dir === 'AUTO') {
+        const seq = mt.seqOrder || window.HK_DATA.MTR_STATIONS.filter((s) => s.line === mt.line).map((s) => s.sta);
+        const idxUser = seq.indexOf(bestSt.sta);
+        const idxTarget = seq.indexOf(mt.targetSta);
+        if (idxUser >= 0 && idxTarget >= 0) {
+          dir = idxTarget > idxUser ? 'UP' : 'DOWN';
+        } else {
+          dir = 'DOWN';
+        }
+      }
+
+      const etas = await fetchMtrEta(mt.line, bestSt.sta, dir).catch(() => []);
+      const destLabelTc = dir === 'UP' ? lineObj.upDestTc : lineObj.downDestTc;
+      const destLabelEn = dir === 'UP' ? lineObj.upDestEn : lineObj.downDestEn;
+      const targetName = window.HK_DATA.MTR_STATION_NAME_MAP[mt.targetSta] || { tc: hub.nameTc, en: hub.nameEn };
+
+      return {
+        id: `mtr-${mt.line}-${bestSt.sta}-${dir}`,
+        operator: 'MTR',
+        route: mt.line,
+        line: mt.line,
+        sta: bestSt.sta,
+        dir,
+        color: lineObj.color,
+        stopNameTc: `港鐵 ${bestSt.nameTc}站`,
+        stopNameEn: `MTR ${bestSt.nameEn} Station`,
+        destTc: `${lineObj.nameTc} · ${destLabelTc}`,
+        destEn: `${lineObj.nameEn} · ${destLabelEn}`,
+        dropoffTc: `港鐵 ${targetName.tc}站`,
+        dropoffEn: `MTR ${targetName.en} Station`,
+        lat: bestSt.lat,
+        lng: bestSt.lng,
+        walkDist: bestDist,
+        etas
+      };
+    });
+
+    // 2) Direct KMB bus options (curated corridor routes + catalog terminus matches)
+    const kmbCatalog = await getKmbRouteCatalog().catch(() => []);
+    const kmbRouteSet = new Set(hub.kmbCandidates || []);
+
+    // Also include up to 4 dynamic KMB catalog routes whose destination matches hub keywords
+    let dynamicAdded = 0;
+    for (const r of kmbCatalog) {
+      if (r.serviceType !== '1' || kmbRouteSet.has(r.route)) continue;
+      const texts = Object.values(r.directions || {})
+        .map((d) => `${d.destTc} ${d.destEn}`.toUpperCase())
+        .join(' ');
+      if (hub.keywords.some((kw) => texts.includes(kw.toUpperCase()))) {
+        kmbRouteSet.add(r.route);
+        dynamicAdded += 1;
+        if (dynamicAdded >= 4) break;
+      }
+    }
+
+    const kmbRouteObjs = Array.from(kmbRouteSet)
+      .map((code) => kmbCatalog.find((r) => r.route === code && r.serviceType === '1') || kmbCatalog.find((r) => r.route === code))
+      .filter(Boolean)
+      .slice(0, 12);
+
+    const kmbTasks = kmbRouteObjs.map(async (rObj) => {
+      const dirs = Object.values(rObj.directions || {});
+      for (const dirInfo of dirs) {
+        try {
+          const stops = await fetchKmbRouteStopsWithCoords(rObj.route, dirInfo.dirParam, rObj.serviceType || '1');
+          if (!stops.length) continue;
+
+          // Find closest boarding stop to user
+          let boardStop = null;
+          let boardDist = Infinity;
+          stops.forEach((st) => {
+            const d = distanceMeters(userCoords.lat, userCoords.lng, st.lat, st.lng);
+            if (d != null && d < boardDist) {
+              boardDist = d;
+              boardStop = st;
+            }
+          });
+
+          if (!boardStop || boardDist > MAX_WALK_M) continue;
+
+          // Verify directionality: a LATER stop (seq > boardStop.seq) must reach the destination hub!
+          let alightStop = null;
+          let bestAlightDist = Infinity;
+          const destTextMatches = hub.keywords.some((kw) =>
+            `${dirInfo.destTc} ${dirInfo.destEn}`.toUpperCase().includes(kw.toUpperCase())
+          );
+
+          stops.forEach((st) => {
+            if (st.seq <= boardStop.seq) return;
+            if (hub.lat != null && hub.lng != null) {
+              const dDest = distanceMeters(hub.lat, hub.lng, st.lat, st.lng);
+              if (dDest != null && dDest <= (hub.radiusM || 850) && dDest < bestAlightDist) {
+                bestAlightDist = dDest;
+                alightStop = st;
+              }
+            } else {
+              const stName = `${st.nameTc} ${st.nameEn}`.toUpperCase();
+              if (hub.keywords.some((kw) => stName.includes(kw.toUpperCase())) && !alightStop) {
+                alightStop = st;
+              }
+            }
+          });
+
+          if (!alightStop && !destTextMatches) continue;
+          // Avoid suggesting boarding right at the final stop
+          if (boardStop.seq >= stops[stops.length - 1].seq) continue;
+
+          const etas = await fetchKmbEta(boardStop.stopId, rObj.route, rObj.serviceType || '1', dirInfo.bound).catch(() => []);
+          return {
+            id: `kmb-${rObj.route}-${dirInfo.bound}-${boardStop.stopId}`,
+            operator: 'KMB',
+            route: rObj.route,
+            serviceType: rObj.serviceType || '1',
+            bound: dirInfo.bound,
+            stopId: boardStop.stopId,
+            stopNameTc: boardStop.nameTc,
+            stopNameEn: boardStop.nameEn,
+            destTc: `往 ${dirInfo.destTc}`,
+            destEn: `To ${dirInfo.destEn}`,
+            dropoffTc: alightStop ? alightStop.nameTc : dirInfo.destTc,
+            dropoffEn: alightStop ? alightStop.nameEn : dirInfo.destEn,
+            lat: boardStop.lat,
+            lng: boardStop.lng,
+            walkDist: boardDist,
+            etas
+          };
+        } catch {
+          // continue checking other direction
+        }
+      }
+      return null;
+    });
+
+    // 3) Direct Citybus candidates (max 2 non-KMB routes to stay fast and avoid CTB rate limits)
+    const ctbFilteredCodes = (hub.ctbCandidates || []).filter((code) => !kmbRouteSet.has(code)).slice(0, 2);
+    const ctbCatalog = ctbFilteredCodes.length > 0
+      ? await getCtbRouteCatalog().catch(() => [])
+      : [];
+    const ctbTasks = ctbFilteredCodes.map(async (code) => {
+      const rInfo = ctbCatalog.find((r) => r.route === code);
+      if (!rInfo) return null;
+
+      for (const bound of ['O', 'I']) {
+        const dirParam = bound === 'O' ? 'outbound' : 'inbound';
+        const destTc = bound === 'O' ? rInfo.destTc : rInfo.origTc;
+        const destEn = bound === 'O' ? rInfo.destEn : rInfo.origEn;
+        try {
+          const stops = await fetchCtbRouteStopsWithCoords(code, dirParam);
+          if (!stops.length) continue;
+
+          let boardStop = null;
+          let boardDist = Infinity;
+          stops.forEach((st) => {
+            const d = distanceMeters(userCoords.lat, userCoords.lng, st.lat, st.lng);
+            if (d != null && d < boardDist) {
+              boardDist = d;
+              boardStop = st;
+            }
+          });
+          if (!boardStop || boardDist > MAX_WALK_M) continue;
+
+          let alightStop = null;
+          let bestAlightDist = Infinity;
+          const destMatches = hub.keywords.some((kw) => `${destTc} ${destEn}`.toUpperCase().includes(kw.toUpperCase()));
+          stops.forEach((st) => {
+            if (st.seq <= boardStop.seq) return;
+            if (hub.lat != null && hub.lng != null) {
+              const dDest = distanceMeters(hub.lat, hub.lng, st.lat, st.lng);
+              if (dDest != null && dDest <= (hub.radiusM || 950) && dDest < bestAlightDist) {
+                bestAlightDist = dDest;
+                alightStop = st;
+              }
+            }
+          });
+          if (!alightStop && !destMatches) continue;
+          if (boardStop.seq >= stops[stops.length - 1].seq) continue;
+
+          const etas = await fetchCtbEta(boardStop.stopId, code, bound).catch(() => []);
+          return {
+            id: `ctb-${code}-${bound}-${boardStop.stopId}`,
+            operator: 'CTB',
+            route: code,
+            bound,
+            stopId: boardStop.stopId,
+            stopNameTc: boardStop.nameTc,
+            stopNameEn: boardStop.nameEn,
+            destTc: `往 ${destTc}`,
+            destEn: `To ${destEn}`,
+            dropoffTc: alightStop ? alightStop.nameTc : destTc,
+            dropoffEn: alightStop ? alightStop.nameEn : destEn,
+            lat: boardStop.lat,
+            lng: boardStop.lng,
+            walkDist: boardDist,
+            etas
+          };
+        } catch {
+          // ignore direction failure
+        }
+      }
+      return null;
+    });
+
+    const settled = await Promise.all([...mtrTasks, ...kmbTasks, ...ctbTasks]);
+    settled.forEach((item) => {
+      if (item) options.push(item);
+    });
+
+    // Rank by realistic time-to-board: never let an un-catchable 1-min train beat a nearby bus!
+    options.sort((a, b) => {
+      const walkA = Math.max(1, Math.round(a.walkDist / 75));
+      const walkB = Math.max(1, Math.round(b.walkDist / 75));
+      const catchA = a.etas.find((e) => e.min >= walkA);
+      const catchB = b.etas.find((e) => e.min >= walkB);
+      const boardA = catchA
+        ? catchA.min
+        : a.etas.length > 0
+        ? a.operator === 'MTR'
+          ? walkA + 3
+          : walkA + 18
+        : walkA + 45;
+      const boardB = catchB
+        ? catchB.min
+        : b.etas.length > 0
+        ? b.operator === 'MTR'
+          ? walkB + 3
+          : walkB + 18
+        : walkB + 45;
+      return (boardA + walkA * 0.25) - (boardB + walkB * 0.25);
+    });
+
+    return { hub, options };
+  }
+
   return {
     distanceMeters,
     fetchGmbRouteStopEta,
@@ -638,6 +933,7 @@ window.HK_API = (() => {
     fetchMtrEta,
     fetchPinEta,
     fetchHkoWeather,
-    searchAllRoutes
+    searchAllRoutes,
+    findDirectRoutesToDestination
   };
 })();

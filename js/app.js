@@ -56,6 +56,13 @@
     searchResults: [],
     searchLoading: false,
     searchToken: 0,
+    // Go To Destination Finder
+    goToSelectedHubId: 'tst',
+    goToCustomQuery: '',
+    goToHub: null,
+    goToOptions: [],
+    goToLoading: false,
+    goToToken: 0,
     // Modal state
     modalRoute: null,
     modalDirections: [],
@@ -430,6 +437,8 @@
     saveStorage(STORAGE_KEYS.anchor, anchor.id);
     if (state.activeTab === 'nearby') {
       focusNearest80mStop();
+    } else if (state.activeTab === 'go_to') {
+      runGoToDestination(state.goToHub || state.goToSelectedHubId, true);
     }
     renderAll();
   }
@@ -483,6 +492,10 @@
 
       state.lastUpdatedTime = formatNowTime();
       state.countdown = REFRESH_INTERVAL_SEC;
+
+      if (state.activeTab === 'go_to' && (state.goToHub || state.goToSelectedHubId)) {
+        runGoToDestination(state.goToHub || state.goToSelectedHubId, true);
+      }
 
       if (manual) {
         showToast(t().toastRefreshed);
@@ -1090,6 +1103,214 @@
     return state.pins;
   }
 
+  // ---- Zero-API "Go To / 去邊度" Destination Finder ----
+  async function runGoToDestination(hubOrQuery, silent = false) {
+    const token = ++state.goToToken;
+    if (typeof hubOrQuery === 'string') {
+      const matched = DATA.DESTINATION_HUBS.find((h) => h.id === hubOrQuery);
+      if (matched) {
+        state.goToSelectedHubId = matched.id;
+        state.goToCustomQuery = '';
+      } else {
+        state.goToSelectedHubId = '';
+        state.goToCustomQuery = hubOrQuery;
+      }
+    } else if (hubOrQuery && hubOrQuery.id) {
+      state.goToSelectedHubId = hubOrQuery.id;
+    }
+
+    if (!silent) {
+      state.goToLoading = true;
+      renderAll();
+    }
+
+    try {
+      const result = await API.findDirectRoutesToDestination(hubOrQuery, state.userCoords);
+      if (token !== state.goToToken) return;
+      state.goToHub = result.hub;
+      state.goToOptions = result.options || [];
+    } catch {
+      if (token !== state.goToToken) return;
+      state.goToOptions = [];
+    } finally {
+      if (token === state.goToToken) {
+        state.goToLoading = false;
+        renderAll();
+      }
+    }
+  }
+
+  function pinGoToOption(optionId, presetId) {
+    const opt = state.goToOptions.find((o) => o.id === optionId);
+    if (!opt) return;
+    const strings = t();
+    const presetTab = strings.tabs.find((tb) => tb.id === presetId);
+    const presetName = presetTab ? presetTab.label : presetId;
+
+    const existing = state.pins.find((p) => p.id === opt.id);
+    if (existing) {
+      if (existing.presets.includes(presetId)) {
+        existing.presets = existing.presets.filter((x) => x !== presetId);
+        if (existing.presets.length === 0) {
+          state.pins = state.pins.filter((p) => p.id !== existing.id);
+        }
+        showToast(strings.toastUnpinned(`${opt.operator} ${opt.route}`));
+      } else {
+        existing.presets.push(presetId);
+        showToast(strings.toastPinned(`${opt.operator} ${opt.route}`, presetName));
+      }
+    } else {
+      const pinObj = {
+        id: opt.id,
+        operator: opt.operator,
+        route: opt.route,
+        line: opt.line,
+        sta: opt.sta,
+        dir: opt.dir,
+        serviceType: opt.serviceType,
+        bound: opt.bound,
+        stopId: opt.stopId,
+        stopNameTc: opt.stopNameTc,
+        stopNameEn: opt.stopNameEn,
+        destTc: opt.destTc,
+        destEn: opt.destEn,
+        lat: opt.lat,
+        lng: opt.lng,
+        presets: [presetId]
+      };
+      state.pins.unshift(pinObj);
+      state.pinEtas[pinObj.id] = opt.etas || [];
+      showToast(strings.toastPinned(`${opt.operator} ${opt.route}`, presetName));
+    }
+
+    savePins();
+    renderAll();
+  }
+
+  function renderGoToView() {
+    const strings = t();
+    const mount = document.getElementById('etaCardsMount');
+    const featuredHubs = DATA.DESTINATION_HUBS.filter((h) => h.featured);
+    const bonusHubs = DATA.DESTINATION_HUBS.filter((h) => !h.featured);
+    const activeHub = state.goToHub || featuredHubs.find((h) => h.id === state.goToSelectedHubId) || featuredHubs[0];
+    const destLabel = activeHub ? (state.lang === 'zh' ? activeHub.nameTc : activeHub.nameEn) : state.goToCustomQuery;
+
+    const hubButtonsHtml = featuredHubs
+      .map((h) => {
+        const isActive = state.goToSelectedHubId === h.id;
+        return `
+          <button type="button" class="goto-hub-btn ${isActive ? 'active' : ''}" data-goto-hub="${h.id}">
+            <span class="goto-hub-name">${escapeHtml(state.lang === 'zh' ? h.nameTc : h.nameEn)}</span>
+            <span class="goto-hub-sub">${escapeHtml(state.lang === 'zh' ? h.nameEn : h.nameTc)}</span>
+          </button>
+        `;
+      })
+      .join('');
+
+    const bonusChipsHtml = bonusHubs
+      .map((h) => {
+        const isActive = state.goToSelectedHubId === h.id;
+        return `
+          <button type="button" class="mini-pill-btn ${isActive ? 'active' : ''}" data-goto-hub="${h.id}">
+            ${escapeHtml(state.lang === 'zh' ? h.nameTc : h.nameEn)}
+          </button>
+        `;
+      })
+      .join('');
+
+    let resultsHtml = '';
+    if (state.goToLoading) {
+      resultsHtml = `
+        <div class="empty-state">${escapeHtml(strings.goToLoading(destLabel))}</div>
+        <div class="eta-card"><div class="skeleton" style="height:58px;"></div></div>
+        <div class="eta-card"><div class="skeleton" style="height:58px;"></div></div>
+      `;
+    } else if (!state.goToOptions.length) {
+      resultsHtml = `<div class="empty-state">${escapeHtml(strings.goToEmpty(destLabel))}</div>`;
+    } else {
+      const tipText = activeHub ? (state.lang === 'zh' ? activeHub.tipTc : activeHub.tipEn) : '';
+      resultsHtml = `
+        <div class="section-title-sm" style="padding:0 2px;">${escapeHtml(strings.goToFound(state.goToOptions.length, destLabel))}</div>
+        ${tipText ? `<div class="goto-tip-box">💡 ${escapeHtml(tipText)}</div>` : ''}
+        ${state.goToOptions
+          .map((opt, idx) => {
+            const walkM = walkMinutes(opt.walkDist);
+            const stopName = state.lang === 'zh' ? opt.stopNameTc : opt.stopNameEn;
+            const destName = state.lang === 'zh' ? opt.destTc : opt.destEn;
+            const dropoffName = state.lang === 'zh' ? opt.dropoffTc : opt.dropoffEn;
+            const badgeStyle = opt.color ? `background:${opt.color};color:#fff;` : '';
+            const existing = state.pins.find((p) => p.id === opt.id);
+            const inHome = Boolean(existing && existing.presets.includes('from_home'));
+            const inReturn = Boolean(existing && existing.presets.includes('going_home'));
+
+            return `
+              <article class="eta-card ${idx === 0 ? 'goto-card-best' : ''}">
+                ${idx === 0 ? `<div class="goto-best-tag">${escapeHtml(strings.goToFastest)}</div>` : ''}
+                <div class="eta-card-top">
+                  <div class="eta-card-left">
+                    <div class="op-badge-col">
+                      <span class="op-badge op-${escapeHtml(opt.operator)}" style="${badgeStyle}">${escapeHtml(opt.route)}</span>
+                      <span class="op-tag-text">${escapeHtml(opt.operator)}</span>
+                    </div>
+                    <div class="stop-copy">
+                      <div class="stop-name">${escapeHtml(stopName)}</div>
+                      <div class="stop-dest">${escapeHtml(destName)}</div>
+                      <div class="stop-meta-line tabular-nums">
+                        <span class="nearest-tag">🚶 ${escapeHtml(strings.goToWalkBoard(walkM, formatDist(opt.walkDist), ''))}</span>
+                      </div>
+                      <div class="stop-meta-line">${escapeHtml(strings.goToDropoffHint(dropoffName))}</div>
+                    </div>
+                  </div>
+                  ${renderPrimaryEtaBlock(opt.etas, false)}
+                </div>
+                <div class="eta-card-footer">
+                  ${renderSecondaryEtaChips(opt.etas, false)}
+                  <div class="card-actions">
+                    <button type="button" class="action-btn ${inHome ? 'primary' : ''}" data-goto-pin="${escapeHtml(opt.id)}" data-goto-preset="from_home">
+                      ${escapeHtml(inHome ? strings.pinnedHome : strings.pinHome)}
+                    </button>
+                    <button type="button" class="action-btn ${inReturn ? 'primary' : ''}" data-goto-pin="${escapeHtml(opt.id)}" data-goto-preset="going_home">
+                      ${escapeHtml(inReturn ? strings.pinnedReturn : strings.pinReturn)}
+                    </button>
+                  </div>
+                </div>
+              </article>
+            `;
+          })
+          .join('')}
+      `;
+    }
+
+    mount.innerHTML = `
+      <section class="goto-panel">
+        <div class="goto-head">
+          <h2 class="goto-title">🧭 ${escapeHtml(strings.goToTitle)}</h2>
+          <p class="goto-subtitle">${escapeHtml(strings.goToSubtitle)}</p>
+        </div>
+
+        <div class="goto-hub-grid">${hubButtonsHtml}</div>
+
+        <form id="goToCustomForm" class="goto-custom-form">
+          <input
+            id="goToCustomInput"
+            type="text"
+            class="goto-custom-input"
+            value="${escapeHtml(state.goToCustomQuery)}"
+            placeholder="${escapeHtml(strings.goToSearchPlaceholder)}"
+          />
+          <button type="submit" class="action-btn primary" style="padding:7px 12px;">${state.lang === 'zh' ? '搵車' : 'Find'}</button>
+        </form>
+
+        <div class="goto-bonus-row">
+          <span class="quick-chips-label">${state.lang === 'zh' ? '其他：' : 'More:'}</span>
+          ${bonusChipsHtml}
+        </div>
+      </section>
+
+      <div class="cards-stack">${resultsHtml}</div>
+    `;
+  }
+
   function renderGpsBar() {
     const bar = document.getElementById('gpsContextBar');
     const strings = t();
@@ -1099,7 +1320,7 @@
     gpsBtn.classList.toggle('gps-active', state.gpsMode === 'gps');
     gpsBtnLabel.textContent = state.gpsMode === 'gps' ? strings.gpsActive : strings.gpsBtn;
 
-    if (state.activeTab !== 'nearby' && state.gpsMode !== 'gps') {
+    if (state.activeTab !== 'nearby' && state.activeTab !== 'go_to' && state.gpsMode !== 'gps') {
       bar.classList.add('hidden');
       return;
     }
@@ -1674,6 +1895,7 @@
         let count = 0;
         if (tab.id === 'from_home') count = state.pins.filter((p) => p.presets.includes('from_home')).length + 1;
         else if (tab.id === 'going_home') count = state.pins.filter((p) => p.presets.includes('going_home')).length + 1;
+        else if (tab.id === 'go_to') count = 4;
         else count = state.pins.length + 1;
 
         return `
@@ -1688,6 +1910,17 @@
     // Search view vs Dashboard view
     renderSearchView();
     if (state.searchQuery.trim().length > 0) return;
+
+    // Go To Destination Finder tab view
+    if (state.activeTab === 'go_to') {
+      document.getElementById('gmb80mHeroMount').innerHTML = '';
+      document.getElementById('smartCatchMount').innerHTML = '';
+      document.getElementById('cardsCountLabel').textContent = state.goToOptions.length
+        ? strings.stopsCount(state.goToOptions.length)
+        : '';
+      renderGoToView();
+      return;
+    }
 
     // Dashboard view
     renderGmb80mHero();
@@ -1822,7 +2055,27 @@
         if (state.activeTab === 'from_home') state.gmb80mFocusSeq = 1;
         else if (state.activeTab === 'going_home') state.gmb80mFocusSeq = 4;
         else if (state.activeTab === 'nearby') focusNearest80mStop();
+        else if (state.activeTab === 'go_to') {
+          if (!state.goToHub && !state.goToLoading) {
+            runGoToDestination(state.goToSelectedHubId || 'tst');
+            return;
+          }
+        }
         renderAll();
+        return;
+      }
+
+      // Go To Hub button click
+      const gotoHubBtn = e.target.closest('[data-goto-hub]');
+      if (gotoHubBtn) {
+        runGoToDestination(gotoHubBtn.dataset.gotoHub);
+        return;
+      }
+
+      // Go To Pin button click
+      const gotoPinBtn = e.target.closest('[data-goto-pin]');
+      if (gotoPinBtn) {
+        pinGoToOption(gotoPinBtn.dataset.gotoPin, gotoPinBtn.dataset.gotoPreset);
         return;
       }
 
@@ -1916,6 +2169,17 @@
         const stop = state.modalStops.find((s) => s.key === key);
         if (stop) fetchModalStopEta(stop);
         return;
+      }
+    });
+
+    // Custom Go To destination form submit
+    document.addEventListener('submit', (e) => {
+      if (e.target && e.target.id === 'goToCustomForm') {
+        e.preventDefault();
+        const input = document.getElementById('goToCustomInput');
+        if (input && input.value.trim()) {
+          runGoToDestination(input.value.trim());
+        }
       }
     });
 
