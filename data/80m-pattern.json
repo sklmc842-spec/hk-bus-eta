@@ -1,8 +1,8 @@
 {
   "route": "KLN-80M",
   "routeId": 2001557,
-  "updatedAt": "2026-12-23T04:22:46.738Z",
-  "totalSamples": 26,
+  "updatedAt": "2026-12-23T11:42:56.192Z",
+  "totalSamples": 27,
   "weekday": {
     "9": {
       "samples": 2,
@@ -54,11 +54,11 @@
       "gapCount": 2
     },
     "19": {
-      "samples": 3,
-      "twoCount": 3,
+      "samples": 4,
+      "twoCount": 4,
       "oneCount": 0,
-      "gapSum": 27,
-      "gapCount": 3
+      "gapSum": 38,
+      "gapCount": 4
     },
     "20": {
       "samples": 1,
@@ -99,6 +99,14 @@
     }
   },
   "recentLogs": [
+    {
+      "time": "2026-12-23 19:42 HKT",
+      "dayType": "weekday",
+      "hour": 19,
+      "detectedGpsVans": 1,
+      "avgGapMin": 11,
+      "mode": "2-bus"
+    },
     {
       "time": "2026-12-23 12:22 HKT",
       "dayType": "weekday",
