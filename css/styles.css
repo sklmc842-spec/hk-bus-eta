@@ -1822,6 +1822,45 @@ body {
   line-height: 1.15;
 }
 
+.eta-no-gps {
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--text-tertiary);
+  text-align: right;
+  line-height: 1.3;
+  max-width: 112px;
+}
+
+/* Live GPS "Last Passed Stop" Bus Location Strip */
+.bus-gps-loc-strip {
+  margin-top: 9px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  background: var(--accent-emerald-soft);
+  border: 1px solid rgba(16, 185, 129, 0.25);
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--text-primary);
+}
+
+.bus-gps-loc-icon {
+  font-size: 14px;
+  flex-shrink: 0;
+}
+
+.bus-gps-loc-text strong {
+  color: var(--accent-emerald-text);
+  font-weight: 750;
+}
+
+.modal-stop-row.has-bus-passed .modal-row-seq {
+  background: var(--accent-emerald-soft);
+  border-color: var(--accent-emerald);
+}
+
 .eta-source-row {
   margin-top: 4px;
   display: flex;

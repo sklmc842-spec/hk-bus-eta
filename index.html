@@ -12,7 +12,7 @@
   <link rel="manifest" href="./manifest.json" />
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
   <link rel="apple-touch-icon" href="./icon.svg" />
-  <link rel="stylesheet" href="./css/styles.css?v=9" />
+  <link rel="stylesheet" href="./css/styles.css?v=10" />
 </head>
 <body>
   <!-- Atmospheric ambient background glow -->
@@ -143,16 +143,12 @@
         <!-- Smart "Best Catch Now" Recommendation Banner -->
         <div id="smartCatchMount"></div>
 
-        <!-- Live vs Scheduled Legend & Count -->
+        <!-- Real-GPS-Only Status Legend & Count -->
         <div class="legend-bar">
           <div class="legend-items">
             <span class="legend-item">
-              <span class="dot-gps"></span>
-              <span id="legendGpsLabel">GPS 實時定位</span>
-            </span>
-            <span class="legend-item">
-              <span class="icon-sched" aria-hidden="true">◷</span>
-              <span id="legendSchedLabel">預定班次</span>
+              <span class="dot-gps pulsing"></span>
+              <span id="legendGpsLabel">只顯示實時 GPS 班次（已隱藏預定時間表）</span>
             </span>
           </div>
           <span id="cardsCountLabel" class="legend-count tabular-nums"></span>
@@ -192,8 +188,8 @@
   <!-- Toast Feedback -->
   <div id="toastEl" class="toast hidden" role="status" aria-live="polite"></div>
 
-  <script src="./js/data.js?v=9"></script>
-  <script src="./js/api.js?v=9"></script>
-  <script src="./js/app.js?v=9"></script>
+  <script src="./js/data.js?v=10"></script>
+  <script src="./js/api.js?v=10"></script>
+  <script src="./js/app.js?v=10"></script>
 </body>
 </html>

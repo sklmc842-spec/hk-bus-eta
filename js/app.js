@@ -35,8 +35,9 @@
     gmb80mLoading: true,
     gmb80mFocusSeq: 1, // 1 = Parc Palais (leaving), 4 = Jordan Stn (going home)
     gmb80mLoopExpanded: true,
-    // Pinned cards ETA map: { [pinId]: Array<Eta> }
+    // Pinned cards ETA map: { [pinId]: Array<Eta> } + live upstream bus location map
     pinEtas: {},
+    pinBusPos: {}, // { [pinId]: { lastPassedSeq, lastStopTc, lastStopEn, stopsAway, atTerminus } }
     pinLoading: true,
     // Weather
     weather: null,
@@ -71,6 +72,8 @@
     modalStops: [],
     modalSelectedKey: null,
     modalStopsEtas: {},
+    modalLiveBuses: [], // Array<{ lastPassedSeq, atTerminus, nextSeq, etaToNext }>
+    modalUpstreamBus: null, // Closest upstream live GPS bus for currently selected stop
     modalLoading: false
   };
 
@@ -475,10 +478,19 @@
       const [gmbResult, pinResults] = await Promise.all([
         API.fetchGmb80mAllStopsEta().catch(() => ({ etasBySeq: {}, generatedAt: null })),
         Promise.all(
-          state.pins.map(async (pin) => ({
-            id: pin.id,
-            etas: await API.fetchPinEta(pin)
-          }))
+          state.pins.map(async (pin) => {
+            const [etas, posRes] = await Promise.all([
+              API.fetchPinEta(pin),
+              (pin.operator === 'KMB' || pin.operator === 'JOINT')
+                ? API.locateNearestUpstreamBus(pin).catch(() => null)
+                : Promise.resolve(null)
+            ]);
+            return {
+              id: pin.id,
+              etas,
+              upstreamBus: posRes ? posRes.upstreamBus : null
+            };
+          })
         )
       ]);
 
@@ -494,6 +506,7 @@
 
       pinResults.forEach((r) => {
         state.pinEtas[r.id] = r.etas;
+        state.pinBusPos[r.id] = r.upstreamBus;
       });
       state.pinLoading = false;
 
@@ -597,7 +610,7 @@
     if (!etas || etas.length === 0) {
       return `
         <div class="eta-primary">
-          <span class="eta-big-unit">${escapeHtml(strings.noEta)}</span>
+          <span class="eta-no-gps">${escapeHtml(strings.noLiveBusYet)}</span>
         </div>
       `;
     }
@@ -692,13 +705,11 @@
       fleetText = `${strings.fleetOneEst} ${analysis.observedGapMin}${strings.minUnit}`;
     }
 
-    // 2) Live bus segment summary
+    // 2) Live bus LAST PASSED STOP summary (shows where the van physically just passed!)
     const busLabels = analysis.liveBuses.map((b) => {
       const fromSt = gmb.stops.find((s) => s.stopSeq === b.fromSeq);
-      const toSt = gmb.stops.find((s) => s.stopSeq === b.toSeq);
       const fName = fromSt ? (state.lang === 'zh' ? fromSt.shortTc : fromSt.shortEn) : `#${b.fromSeq}`;
-      const tName = toSt ? (state.lang === 'zh' ? toSt.shortTc : toSt.shortEn) : `#${b.toSeq}`;
-      return `#${b.fromSeq} ${fName} → #${b.toSeq} ${tName}`;
+      return strings.busLastPassed(b.fromSeq, fName);
     });
 
     // 3) Smart turnaround estimation when viewing Parc Palais (#1) or Jordan (#4)
@@ -868,7 +879,7 @@
     const focusedEtas = get80mLiveOnlyEtas(focusedStop.stopSeq, analysis);
     const distM = getDistanceTo(focusedStop.lat, focusedStop.lng);
     const walkM = walkMinutes(distM);
-    const activeBusTargetSeqs = new Set((analysis && analysis.liveBuses ? analysis.liveBuses : []).map((b) => b.toSeq));
+    const activeBusPassedSeqs = new Set((analysis && analysis.liveBuses ? analysis.liveBuses : []).map((b) => b.fromSeq));
     const outsideHours = is80mOutsideOperatingHours();
 
     // Find physically nearest stop among stops 1..6
@@ -894,7 +905,7 @@
               const stEtas = get80mLiveOnlyEtas(st.stopSeq, analysis);
               const first = stEtas[0];
               const hasLiveGps = Boolean(first && first.isGps && !first.isGpsEst);
-              const isBusApproaching = activeBusTargetSeqs.has(st.stopSeq);
+              const isBusJustPassed = activeBusPassedSeqs.has(st.stopSeq);
               const isFocused = st.stopSeq === focusedStop.stopSeq;
               const isNearest = st.stopSeq === nearestSeq;
               const stDist = getDistanceTo(st.lat, st.lng);
@@ -925,13 +936,13 @@
 
               return `
                 <div class="loop-stop-row ${hasLiveGps ? 'has-live-gps' : ''} ${isFocused ? 'is-focused' : ''}" data-80m-seq="${st.stopSeq}">
-                  <span class="loop-seq-node tabular-nums">${isBusApproaching ? '🚐' : st.stopSeq}</span>
+                  <span class="loop-seq-node tabular-nums">${isBusJustPassed ? '🚐' : st.stopSeq}</span>
                   <div class="loop-stop-main">
                     <div class="loop-stop-title">${escapeHtml(stTitle)}</div>
                     <div class="loop-stop-sub tabular-nums">
                       ${stDist != null ? `<span>${formatDist(stDist)}</span>` : ''}
                       ${isNearest ? `<span class="nearest-tag">${escapeHtml(strings.nearestBadge)}</span>` : ''}
-                      ${isBusApproaching ? `<span class="bus-here-tag">${state.lang === 'zh' ? '小巴駛近' : 'Van here'}</span>` : ''}
+                      ${isBusJustPassed ? `<span class="bus-here-tag">${escapeHtml(strings.busJustPassedTag)}</span>` : ''}
                     </div>
                   </div>
                   <div class="loop-stop-etas">${etaSummaryHtml}</div>
@@ -1110,10 +1121,30 @@
     `;
   }
 
+  function formatBusLocationBanner(busPos) {
+    if (!busPos) return '';
+    const strings = t();
+    const stopName = state.lang === 'zh' ? busPos.lastStopTc : busPos.lastStopEn;
+    const locTxt = busPos.atTerminus
+      ? strings.busAtTerminus(busPos.lastPassedSeq, stopName)
+      : strings.busLastPassed(busPos.lastPassedSeq, stopName);
+    const awayTxt =
+      busPos.stopsAway === 0
+        ? strings.busApproachingYou
+        : strings.busStopsAway(busPos.stopsAway);
+    return `
+      <div class="bus-gps-loc-strip">
+        <span class="bus-gps-loc-icon" aria-hidden="true">🚌</span>
+        <span class="bus-gps-loc-text"><strong>${escapeHtml(locTxt)}</strong> · ${escapeHtml(awayTxt)}</span>
+      </div>
+    `;
+  }
+
   // ---- Pinned Stop Card Renderer ----
   function renderPinCard(pin) {
     const strings = t();
     const etas = state.pinEtas[pin.id] || [];
+    const busPos = state.pinBusPos[pin.id] || null;
     const distM = getDistanceTo(pin.lat, pin.lng);
     const walkM = walkMinutes(distM);
     const stopName = state.lang === 'zh' ? pin.stopNameTc : pin.stopNameEn;
@@ -1141,6 +1172,7 @@
           </div>
           ${renderPrimaryEtaBlock(etas, state.pinLoading)}
         </div>
+        ${busPos ? formatBusLocationBanner(busPos) : ''}
         <div class="eta-card-footer">
           ${renderSecondaryEtaChips(etas, state.pinLoading)}
           <div class="card-actions">
@@ -1765,12 +1797,29 @@
     }
   }
 
+  function computeModalUpstreamBus(targetStop) {
+    if (!targetStop || !state.modalLiveBuses.length) return null;
+    const upstream = state.modalLiveBuses
+      .filter((b) => b.nextSeq <= targetStop.seq)
+      .sort((a, b) => b.lastPassedSeq - a.lastPassedSeq)[0];
+    if (!upstream) return null;
+    const lastStopObj = state.modalStops.find((s) => s.seq === upstream.lastPassedSeq);
+    return {
+      ...upstream,
+      stopsAway: Math.max(0, targetStop.seq - upstream.lastPassedSeq),
+      lastStopTc: lastStopObj ? lastStopObj.nameTc : `#${upstream.lastPassedSeq}`,
+      lastStopEn: lastStopObj ? lastStopObj.nameEn : `#${upstream.lastPassedSeq}`
+    };
+  }
+
   async function loadModalDirectionStops(dirIdx) {
     state.modalActiveDirIdx = dirIdx;
     state.modalLoading = true;
     state.modalStops = [];
     state.modalSelectedKey = null;
     state.modalStopsEtas = {};
+    state.modalLiveBuses = [];
+    state.modalUpstreamBus = null;
     renderModal();
 
     const routeItem = state.modalRoute;
@@ -1783,10 +1832,18 @@
 
     try {
       let stops = [];
+      let routeLive = null;
+
       if (routeItem.operator === 'GMB') {
         stops = await API.fetchGmbRouteStopsWithCoords(dir.routeId, dir.routeSeq);
       } else if (routeItem.operator === 'KMB' || routeItem.operator === 'JOINT') {
-        stops = await API.fetchKmbRouteStopsWithCoords(routeItem.route, dir.dirParam, dir.serviceType);
+        // Fetch all stops + ALL live GPS positions for the entire route in parallel!
+        const [kmbStops, livePos] = await Promise.all([
+          API.fetchKmbRouteStopsWithCoords(routeItem.route, dir.dirParam, dir.serviceType),
+          API.fetchKmbRouteLivePositions(routeItem.route, dir.bound, dir.serviceType).catch(() => null)
+        ]);
+        stops = kmbStops;
+        routeLive = livePos;
       } else if (routeItem.operator === 'CTB') {
         stops = await API.fetchCtbRouteStopsWithCoords(routeItem.route, dir.dirParam);
       }
@@ -1801,20 +1858,31 @@
           minDist = st.dist;
           nearestIdx = idx;
         }
+        // Pre-populate real GPS ETAs for EVERY stop on KMB / Joint routes immediately!
+        if (routeLive && routeLive.gpsBySeq) {
+          state.modalStopsEtas[st.key] = routeLive.gpsBySeq[st.seq] || [];
+        }
       });
+
+      if (routeLive && routeLive.liveBuses) {
+        state.modalLiveBuses = routeLive.liveBuses;
+      }
 
       if (stops[nearestIdx]) {
         stops[nearestIdx].isNearest = true;
         state.modalSelectedKey = stops[nearestIdx].key;
+        state.modalUpstreamBus = computeModalUpstreamBus(stops[nearestIdx]);
       }
 
       state.modalStops = stops;
       state.modalLoading = false;
       renderModal();
 
-      // Immediately fetch live ETA for the nearest stop (shown in the top Hero Card!)
+      // For Joint routes (merge CTB live GPS too), GMB, or CTB-only routes, fetch live ETA + upstream bus!
       if (stops[nearestIdx]) {
-        await fetchModalStopEta(stops[nearestIdx]);
+        if (routeItem.operator !== 'KMB' || !routeLive) {
+          await fetchModalStopEta(stops[nearestIdx]);
+        }
       }
     } catch {
       state.modalLoading = false;
@@ -1828,29 +1896,42 @@
     if (!routeItem) return;
     if (routeItem.operator === 'MTR') {
       state.modalSelectedKey = stop.key;
+      state.modalUpstreamBus = null;
       renderModal();
       return;
     }
     if (!dir) return;
 
     state.modalSelectedKey = stop.key;
-    state.modalStopsEtas[stop.key] = 'loading';
+    state.modalUpstreamBus = computeModalUpstreamBus(stop);
+    const hasPreloaded = Array.isArray(state.modalStopsEtas[stop.key]);
+    if (!hasPreloaded) {
+      state.modalStopsEtas[stop.key] = 'loading';
+    }
     renderModal();
 
     try {
       let etas = [];
       if (routeItem.operator === 'GMB') {
-        etas = await API.fetchGmbRouteStopEta(dir.routeId, dir.routeSeq, stop.seq);
+        etas = await API.fetchGmbRouteStopEta(dir.routeId, dir.routeSeq, stop.seq, false, true);
       } else if (routeItem.operator === 'JOINT') {
         etas = await API.fetchJointBusEta(stop.stopId, routeItem.route, dir.serviceType, dir.bound, stop.lat, stop.lng);
       } else if (routeItem.operator === 'KMB') {
         etas = await API.fetchKmbEta(stop.stopId, routeItem.route, dir.serviceType, dir.bound);
       } else if (routeItem.operator === 'CTB') {
-        etas = await API.fetchCtbEta(stop.stopId, routeItem.route, dir.bound);
+        const [ctbEtas, ctbUpstream] = await Promise.all([
+          API.fetchCtbEta(stop.stopId, routeItem.route, dir.bound),
+          API.locateCtbUpstreamBus(routeItem.route, dir.bound, state.modalStops, stop.seq)
+        ]);
+        etas = ctbEtas;
+        if (ctbUpstream) {
+          state.modalUpstreamBus = ctbUpstream;
+          state.modalLiveBuses = [ctbUpstream];
+        }
       }
       state.modalStopsEtas[stop.key] = etas;
     } catch {
-      state.modalStopsEtas[stop.key] = [];
+      if (!hasPreloaded) state.modalStopsEtas[stop.key] = [];
     }
     renderModal();
   }
@@ -1961,6 +2042,7 @@
       candidate.presets = [presetId];
       state.pins.unshift(candidate);
       const cachedEtas = state.modalStopsEtas[stopKey];
+      state.pinBusPos[candidate.id] = computeModalUpstreamBus(stop);
       if (Array.isArray(cachedEtas)) {
         state.pinEtas[candidate.id] = cachedEtas;
       } else {
@@ -2081,6 +2163,8 @@
           </div>
         </div>
 
+        ${state.modalUpstreamBus ? formatBusLocationBanner(state.modalUpstreamBus) : ''}
+
         <div class="modal-focus-actions">
           <button type="button" class="modal-thumb-btn ${inHome ? 'active' : ''}" data-pin-stop="${escapeHtml(activeStop.key)}" data-pin-preset="from_home">
             ${escapeHtml(inHome ? strings.pinnedHome : strings.pinHome)}
@@ -2092,10 +2176,12 @@
       </section>
     `;
 
-    // 2) Clean, Scannable List of All Stops (tap any row to promote into the top Hero!)
+    // 2) Clean, Scannable List of All Stops (shows live GPS ETAs + exact '剛過此站' live bus markers!)
+    const passedSeqs = new Set((state.modalLiveBuses || []).map((b) => b.lastPassedSeq));
     const listRowsHtml = state.modalStops
       .map((st) => {
         const isSelected = st.key === activeStop.key;
+        const isBusJustPassed = passedSeqs.has(st.seq);
         const stName = state.lang === 'zh' ? st.nameTc : st.nameEn;
         const stEtas = Array.isArray(state.modalStopsEtas[st.key]) ? state.modalStopsEtas[st.key] : null;
         const firstEta = stEtas && stEtas[0] ? stEtas[0] : null;
@@ -2103,17 +2189,20 @@
         let rightHtml = `<span class="modal-row-chevron">›</span>`;
         if (firstEta) {
           const txt = firstEta.min <= 1 ? (state.lang === 'zh' ? '將到' : 'Due') : `${firstEta.min}${strings.minUnit}`;
-          rightHtml = `<span class="source-badge ${firstEta.isGps ? 'is-gps' : 'is-sched'} tabular-nums">${firstEta.isGps ? '● ' : '◷ '}${escapeHtml(txt)}</span>`;
+          rightHtml = `<span class="source-badge is-gps tabular-nums">● ${escapeHtml(txt)}</span>`;
+        } else if (stEtas !== null) {
+          rightHtml = `<span class="modal-row-chevron">—</span>`;
         }
 
         return `
-          <button type="button" class="modal-stop-row ${isSelected ? 'is-selected' : ''}" data-load-modal-stop="${escapeHtml(st.key)}">
-            <span class="modal-row-seq tabular-nums">${st.seq}</span>
+          <button type="button" class="modal-stop-row ${isSelected ? 'is-selected' : ''} ${isBusJustPassed ? 'has-bus-passed' : ''}" data-load-modal-stop="${escapeHtml(st.key)}">
+            <span class="modal-row-seq tabular-nums">${isBusJustPassed ? '🚌' : st.seq}</span>
             <span class="modal-row-main">
               <span class="modal-row-name">${escapeHtml(stName)}</span>
               <span class="modal-row-meta tabular-nums">
                 ${st.dist != null ? formatDist(st.dist) : ''}
                 ${st.isNearest ? ` · <strong class="nearest-tag">${escapeHtml(strings.nearestBadge)}</strong>` : ''}
+                ${isBusJustPassed ? ` <span class="bus-here-tag">${escapeHtml(strings.busJustPassedTag)}</span>` : ''}
               </span>
             </span>
             <span class="modal-row-right">${rightHtml}</span>
@@ -2138,9 +2227,8 @@
     document.getElementById('langToggleBtn').textContent = strings.langBtn;
     document.getElementById('routeSearchInput').placeholder = strings.searchPlaceholder;
     document.getElementById('quickChipsLabel').textContent = strings.quickChipsLabel;
-    document.getElementById('legendGpsLabel').textContent = strings.legendGps;
-    document.getElementById('legendSchedLabel').textContent = strings.legendSched;
-    document.getElementById('footerApiCredit').textContent = `${strings.footerCredit} · v9`;
+    document.getElementById('legendGpsLabel').textContent = strings.legendGpsOnly;
+    document.getElementById('footerApiCredit').textContent = `${strings.footerCredit} · v10`;
     document.getElementById('manageDataBtn').textContent = strings.resetBtn;
 
     updateHeaderMeta();

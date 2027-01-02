@@ -1,13 +1,13 @@
-const CACHE_NAME = 'hk-eta-pwa-v9';
+const CACHE_NAME = 'hk-eta-pwa-v10';
 const APP_SHELL = [
   './',
   './index.html',
   './manifest.json',
   './icon.svg',
-  './css/styles.css?v=9',
-  './js/data.js?v=9',
-  './js/api.js?v=9',
-  './js/app.js?v=9'
+  './css/styles.css?v=10',
+  './js/data.js?v=10',
+  './js/api.js?v=10',
+  './js/app.js?v=10'
 ];
 
 self.addEventListener('install', (event) => {

@@ -146,21 +146,22 @@ window.HK_API = (() => {
     return Math.max(0, Math.round(ms / 60000));
   }
 
-  // ---- 1. GMB (Green Minibus) ----
-  function isGmbScheduled(item) {
-    const en = (item.remarks_en || '').toLowerCase();
-    const tc = item.remarks_tc || '';
-    if (en.includes('scheduled') || tc.includes('未開出') || tc.includes('原定')) {
-      return true;
-    }
-    return false;
+  // Strict Real-GPS filter across ALL operators (GMB, KMB, Citybus):
+  // Any scheduled / timetable / un-departed entry is excluded from user-facing ETAs!
+  function isScheduledRemark(rmkTc, rmkEn) {
+    return /原定|預定|未開出|scheduled|timetable|非實時/i.test(`${rmkTc || ''} ${rmkEn || ''}`);
   }
 
-  async function fetchGmbRouteStopEta(routeId, routeSeq, stopSeq, withMeta = false) {
+  // ---- 1. GMB (Green Minibus) ----
+  function isGmbScheduled(item) {
+    return isScheduledRemark(item.remarks_tc, item.remarks_en);
+  }
+
+  async function fetchGmbRouteStopEta(routeId, routeSeq, stopSeq, withMeta = false, gpsOnly = true) {
     const json = await fetchJson(`${GMB_BASE}/eta/route-stop/${routeId}/${routeSeq}/${stopSeq}`);
     const list = (json && json.data && Array.isArray(json.data.eta)) ? json.data.eta : [];
     const generatedAt = json && json.generated_timestamp ? json.generated_timestamp : null;
-    const etas = list.slice(0, 3).map((item) => {
+    const allEtas = list.map((item) => {
       const scheduled = isGmbScheduled(item);
       const min = typeof item.diff === 'number' ? Math.max(0, item.diff) : minutesFromIso(item.timestamp);
       return {
@@ -172,20 +173,21 @@ window.HK_API = (() => {
         remarkEn: item.remarks_en || ''
       };
     });
-    return withMeta ? { etas, generatedAt } : etas;
+    const etas = (gpsOnly ? allEtas.filter((e) => e.isGps) : allEtas).slice(0, 3);
+    return withMeta ? { etas, allEtas: allEtas.slice(0, 3), generatedAt } : etas;
   }
 
   async function fetchGmb80mAllStopsEta() {
     const stops = window.HK_DATA.GMB_80M.stops;
     const { routeId, routeSeq } = window.HK_DATA.GMB_80M;
     const results = await Promise.allSettled(
-      stops.map((st) => fetchGmbRouteStopEta(routeId, routeSeq, st.stopSeq, true))
+      stops.map((st) => fetchGmbRouteStopEta(routeId, routeSeq, st.stopSeq, true, false))
     );
     const map = {};
     let latestGeneratedAt = null;
     stops.forEach((st, idx) => {
       if (results[idx].status === 'fulfilled') {
-        map[st.stopSeq] = results[idx].value.etas;
+        map[st.stopSeq] = results[idx].value.allEtas;
         if (results[idx].value.generatedAt && (!latestGeneratedAt || results[idx].value.generatedAt > latestGeneratedAt)) {
           latestGeneratedAt = results[idx].value.generatedAt;
         }
@@ -372,25 +374,114 @@ window.HK_API = (() => {
     });
   }
 
+  // Real-GPS-only KMB stop ETA
   async function fetchKmbEta(stopId, route, serviceType = '1', bound = null) {
     const json = await fetchJson(`${KMB_BASE}/eta/${stopId}/${encodeURIComponent(route)}/${serviceType}`);
     const list = (json && json.data) || [];
     const filtered = list
-      .filter((item) => item.eta && (!bound || item.dir === bound))
+      .filter((item) => item.eta && (!bound || item.dir === bound) && !isScheduledRemark(item.rmk_tc, item.rmk_en))
       .sort((a, b) => new Date(a.eta) - new Date(b.eta));
 
-    return filtered.slice(0, 3).map((item) => {
-      const rmkTc = item.rmk_tc || '';
-      const rmkEn = item.rmk_en || '';
-      const isSched = /原定|scheduled/i.test(`${rmkTc} ${rmkEn}`);
-      return {
+    return filtered.slice(0, 3).map((item) => ({
+      min: minutesFromIso(item.eta),
+      clock: formatClockFromIso(item.eta),
+      isGps: true,
+      co: 'KMB',
+      remarkTc: item.rmk_tc || '',
+      remarkEn: item.rmk_en || ''
+    }));
+  }
+
+  // Single-call KMB all-stops live GPS ETA + Exact "Last Passed Stop" Bus Locator!
+  async function fetchKmbRouteLivePositions(route, bound, serviceType = '1') {
+    const json = await fetchJson(`${KMB_BASE}/route-eta/${encodeURIComponent(route)}/${serviceType}`);
+    const list = (json && json.data) || [];
+
+    // Group strictly LIVE GPS arrivals by stop seq for the requested direction
+    const gpsBySeq = {};
+    let maxSeq = 0;
+    list.forEach((item) => {
+      if (item.dir !== bound) return;
+      const seq = Number(item.seq);
+      if (seq > maxSeq) maxSeq = seq;
+      if (!item.eta || isScheduledRemark(item.rmk_tc, item.rmk_en)) return;
+      if (!gpsBySeq[seq]) gpsBySeq[seq] = [];
+      gpsBySeq[seq].push({
         min: minutesFromIso(item.eta),
         clock: formatClockFromIso(item.eta),
-        isGps: !isSched,
-        remarkTc: rmkTc,
-        remarkEn: rmkEn
-      };
+        isGps: true,
+        co: 'KMB',
+        remarkTc: item.rmk_tc || '',
+        remarkEn: item.rmk_en || ''
+      });
     });
+
+    Object.keys(gpsBySeq).forEach((seq) => {
+      gpsBySeq[seq].sort((a, b) => a.min - b.min);
+      gpsBySeq[seq] = gpsBySeq[seq].slice(0, 3);
+    });
+
+    // Wavefront detection: pinpoint every live GPS bus's LAST PASSED STOP (seq - 1)!
+    const liveBuses = [];
+    let prevFirstMin = null;
+    for (let seq = 1; seq <= maxSeq; seq++) {
+      const arr = gpsBySeq[seq];
+      if (arr && arr.length > 0) {
+        const firstMin = arr[0].min;
+        const isNewBus = prevFirstMin === null || firstMin < prevFirstMin;
+        if (isNewBus && firstMin <= 18) {
+          liveBuses.push({
+            lastPassedSeq: seq > 1 ? seq - 1 : 1,
+            atTerminus: seq === 1,
+            nextSeq: seq,
+            etaToNext: firstMin
+          });
+        }
+        prevFirstMin = firstMin;
+      } else {
+        prevFirstMin = null;
+      }
+    }
+
+    return { gpsBySeq, liveBuses };
+  }
+
+  // Locate the closest upstream live GPS bus approaching a target stop (for pinned cards & modal hero!)
+  async function locateNearestUpstreamBus(pinOrRoute, stopsList = null) {
+    try {
+      const op = pinOrRoute.operator;
+      if (op !== 'KMB' && op !== 'JOINT') return null;
+      const bound = pinOrRoute.bound || 'O';
+      const dirParam = bound === 'I' ? 'inbound' : 'outbound';
+      const serviceType = pinOrRoute.serviceType || '1';
+
+      const [stops, live] = await Promise.all([
+        stopsList ? Promise.resolve(stopsList) : fetchKmbRouteStopsWithCoords(pinOrRoute.route, dirParam, serviceType),
+        fetchKmbRouteLivePositions(pinOrRoute.route, bound, serviceType)
+      ]);
+
+      const targetStop = stops.find((s) => s.stopId === pinOrRoute.stopId) || (pinOrRoute.seq ? stops.find((s) => s.seq === pinOrRoute.seq) : null);
+      if (!targetStop) return { ...live, upstreamBus: null };
+
+      // Find the closest live bus that has NOT yet passed targetStop (nextSeq <= targetStop.seq)
+      const upstream = live.liveBuses
+        .filter((b) => b.nextSeq <= targetStop.seq)
+        .sort((a, b) => b.lastPassedSeq - a.lastPassedSeq)[0] || null;
+
+      if (!upstream) return { ...live, upstreamBus: null };
+      const lastStopObj = stops.find((s) => s.seq === upstream.lastPassedSeq);
+      return {
+        ...live,
+        upstreamBus: {
+          ...upstream,
+          stopsAway: Math.max(0, targetStop.seq - upstream.lastPassedSeq),
+          lastStopTc: lastStopObj ? lastStopObj.nameTc : `#${upstream.lastPassedSeq}`,
+          lastStopEn: lastStopObj ? lastStopObj.nameEn : `#${upstream.lastPassedSeq}`
+        }
+      };
+    } catch {
+      return null;
+    }
   }
 
   // ---- 3. Citybus (CTB v2) ----
@@ -566,25 +657,81 @@ window.HK_API = (() => {
     ]);
   }
 
+  // Real-GPS-only Citybus stop ETA
   async function fetchCtbEta(stopId, route, dir = null) {
     const json = await fetchJson(`${CTB_BASE}/eta/CTB/${stopId}/${encodeURIComponent(route)}`);
     const list = (json && json.data) || [];
     const filtered = list
-      .filter((item) => item.eta && (!dir || item.dir === dir))
+      .filter((item) => item.eta && (!dir || item.dir === dir) && !isScheduledRemark(item.rmk_tc, item.rmk_en))
       .sort((a, b) => new Date(a.eta) - new Date(b.eta));
 
-    return filtered.slice(0, 3).map((item) => {
-      const rmkTc = item.rmk_tc || '';
-      const rmkEn = item.rmk_en || '';
-      const isSched = /原定|scheduled/i.test(`${rmkTc} ${rmkEn}`);
-      return {
-        min: minutesFromIso(item.eta),
-        clock: formatClockFromIso(item.eta),
-        isGps: !isSched,
-        remarkTc: rmkTc,
-        remarkEn: rmkEn
-      };
-    });
+    return filtered.slice(0, 3).map((item) => ({
+      min: minutesFromIso(item.eta),
+      clock: formatClockFromIso(item.eta),
+      isGps: true,
+      co: 'CTB',
+      remarkTc: item.rmk_tc || '',
+      remarkEn: item.rmk_en || ''
+    }));
+  }
+
+  // For Citybus-only routes (e.g. A21): probe up to 6 upstream stops in parallel to find Last Passed Stop!
+  async function locateCtbUpstreamBus(route, bound, stops, targetSeq) {
+    try {
+      const idx = stops.findIndex((s) => s.seq === targetSeq);
+      if (idx <= 0) return null;
+      const startIdx = Math.max(0, idx - 6);
+      const slice = stops.slice(startIdx, idx + 1); // upstream stops up to target
+      const results = await Promise.all(
+        slice.map(async (st) => ({
+          st,
+          etas: await withSoftTimeout(fetchCtbEta(st.stopId, route, bound), 3500, [])
+        }))
+      );
+
+      // Walk backwards from target to find the nearest stop ahead of a live bus
+      let lastWithGps = null;
+      for (let i = results.length - 1; i >= 0; i--) {
+        const cur = results[i];
+        if (!cur.etas.length) {
+          if (lastWithGps) {
+            return {
+              lastPassedSeq: cur.st.seq,
+              atTerminus: false,
+              nextSeq: lastWithGps.st.seq,
+              stopsAway: Math.max(1, targetSeq - cur.st.seq),
+              lastStopTc: cur.st.nameTc,
+              lastStopEn: cur.st.nameEn
+            };
+          }
+          break;
+        }
+        if (lastWithGps && cur.etas[0].min > lastWithGps.etas[0].min) {
+          return {
+            lastPassedSeq: cur.st.seq,
+            atTerminus: false,
+            nextSeq: lastWithGps.st.seq,
+            stopsAway: Math.max(1, targetSeq - cur.st.seq),
+            lastStopTc: cur.st.nameTc,
+            lastStopEn: cur.st.nameEn
+          };
+        }
+        lastWithGps = cur;
+      }
+      if (lastWithGps && lastWithGps.st.seq === slice[0].seq && startIdx === 0) {
+        return {
+          lastPassedSeq: slice[0].seq,
+          atTerminus: true,
+          nextSeq: slice[0].seq,
+          stopsAway: Math.max(0, targetSeq - slice[0].seq),
+          lastStopTc: slice[0].nameTc,
+          lastStopEn: slice[0].nameEn
+        };
+      }
+      return null;
+    } catch {
+      return null;
+    }
   }
 
   // ---- 4. MTR ----
@@ -1276,8 +1423,11 @@ window.HK_API = (() => {
     fetchGmbRouteStopsWithCoords,
     fetchKmbRouteStopsWithCoords,
     fetchKmbEta,
+    fetchKmbRouteLivePositions,
+    locateNearestUpstreamBus,
     fetchCtbRouteStopsWithCoords,
     fetchCtbEta,
+    locateCtbUpstreamBus,
     fetchJointBusEta,
     prewarmCatalogs,
     fetchMtrEta,
