@@ -1868,13 +1868,14 @@
         state.modalLiveBuses = routeLive.liveBuses;
       }
 
+      state.modalStops = stops;
+
       if (stops[nearestIdx]) {
         stops[nearestIdx].isNearest = true;
         state.modalSelectedKey = stops[nearestIdx].key;
         state.modalUpstreamBus = computeModalUpstreamBus(stops[nearestIdx]);
       }
 
-      state.modalStops = stops;
       state.modalLoading = false;
       renderModal();
 
@@ -2228,7 +2229,7 @@
     document.getElementById('routeSearchInput').placeholder = strings.searchPlaceholder;
     document.getElementById('quickChipsLabel').textContent = strings.quickChipsLabel;
     document.getElementById('legendGpsLabel').textContent = strings.legendGpsOnly;
-    document.getElementById('footerApiCredit').textContent = `${strings.footerCredit} · v10`;
+    document.getElementById('footerApiCredit').textContent = `${strings.footerCredit} · v11`;
     document.getElementById('manageDataBtn').textContent = strings.resetBtn;
 
     updateHeaderMeta();
